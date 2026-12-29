@@ -1,0 +1,462 @@
+import Foundation
+
+// тема оформления приложения
+enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "Авто (система)"
+        case .light: return "Светлая"
+        case .dark: return "Темная"
+        }
+    }
+}
+
+// вкладки настроек внутри окна
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case appearance
+    case system
+    case data
+    case logs
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .appearance: return "Оформление"
+        case .system: return "Система"
+        case .data: return "Данные"
+        case .logs: return "Логи"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .appearance: return "paintbrush"
+        case .system: return "gearshape"
+        case .data: return "externaldrive"
+        case .logs: return "doc.text.magnifyingglass"
+        }
+    }
+}
+
+// статус просмотра как в watchmark
+enum WatchStatus: String, Codable, CaseIterable, Identifiable {
+    case watching
+    case completed
+    case planned
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .watching: return "Смотрю"
+        case .completed: return "Просмотрено"
+        case .planned: return "Планы"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .watching: return "play.circle"
+        case .completed: return "checkmark.circle"
+        case .planned: return "bookmark"
+        }
+    }
+}
+
+// вкладки библиотеки в боковой панели
+enum LibraryTab: String, CaseIterable, Identifiable {
+    case watching
+    case completed
+    case planned
+    case bookmarks
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .watching: return "Смотрю"
+        case .completed: return "Просмотрено"
+        case .planned: return "Планы"
+        case .bookmarks: return "Закладки"
+        case .all: return "Все"
+        }
+    }
+}
+
+// файл внутри торрента
+struct TorrentFileStat: Codable, Identifiable, Hashable {
+    let id: Int
+    let path: String
+    let length: Int64
+
+    var fileName: String {
+        (path as NSString).lastPathComponent
+    }
+
+    var isVideo: Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ["mkv", "mp4", "avi", "mov", "webm", "m4v", "ts", "m2ts"].contains(ext)
+    }
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: length, countStyle: .file)
+    }
+
+    // диапазон серий (например 71-80 или одиночная серия)
+    var episodeRange: (Int, Int)? {
+        let cleanName = fileName
+            .replacingOccurrences(of: #"(?i)\b(?:dv\d+(?:\.\d+)?|h\.?26[45]|x26[45]|av1|2160p|1080p|720p|4k|10-?bit|hdr\d*)\b"#, with: " ", options: .regularExpression)
+
+        // сначала проверяем диапазон вида 01-10, 71-80, 177-190
+        let rangePattern = #"(?:^|[\s\[\(\-_])(\d{1,4})\s*[-–]\s*(\d{1,4})(?:$|[\s\]\)\-_\.])"#
+        if let regex = try? NSRegularExpression(pattern: rangePattern),
+           let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
+           match.numberOfRanges > 2,
+           let r1 = Range(match.range(at: 1), in: cleanName),
+           let r2 = Range(match.range(at: 2), in: cleanName),
+           let start = Int(cleanName[r1]),
+           let end = Int(cleanName[r2]),
+           start < end, end < 1900 {
+            return (start, end)
+        }
+
+        // одиночный номер серии
+        let singlePatterns = [
+            #"(?i)(?:s\d{1,2}e|ep?\.?\s*|серия\s*|episode\s*)(\d{1,4})"#,
+            #"(?:^|[\s\[\(\-_])(\d{1,4})(?:v\d)?(?:[\s\]\)\-_\.]|$)"#
+        ]
+        for pattern in singlePatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
+               match.numberOfRanges > 1,
+               let r = Range(match.range(at: 1), in: cleanName),
+               let num = Int(cleanName[r]),
+               num < 1900 {
+                return (num, num)
+            }
+        }
+        return nil
+    }
+
+    var episodeLabel: String? {
+        guard let (a, b) = episodeRange else { return nil }
+        return a == b ? "Серия \(a)" : "Серии \(a)-\(b)"
+    }
+
+    var shortBadge: String {
+        guard let (a, b) = episodeRange else { return "#\(id)" }
+        return a == b ? "\(a)" : "\(a)-\(b)"
+    }
+
+    var isMultiEpisodePack: Bool {
+        guard let (a, b) = episodeRange else { return false }
+        return b > a && (b - a) <= 50
+    }
+
+    var individualEpisodes: [Int] {
+        guard let (a, b) = episodeRange, b >= a, (b - a) <= 50 else { return [] }
+        return Array(a...b)
+    }
+
+    // примерное время старта серии внутри склейки
+    func estimatedStartSeconds(forEpisode ep: Int, totalDuration: Double?) -> Int {
+        guard let (a, b) = episodeRange, b > a, ep >= a, ep <= b else { return 0 }
+        let idx = ep - a
+        if idx == 0 { return 0 }
+        let count = Double(b - a + 1)
+        let perEp = (totalDuration ?? (count * 1050.0)) / count
+        return max(0, Int(Double(idx) * perEp))
+    }
+
+    // определение текущей серии в склейке по позиции плеера
+    func episodeForPosition(_ positionSeconds: Double, totalDuration: Double?) -> Int? {
+        guard let (a, b) = episodeRange, b > a else { return episodeRange?.0 }
+        let count = Double(b - a + 1)
+        let dur = totalDuration ?? (count * 1050.0)
+        guard dur > 60 else { return a }
+        let perEp = dur / count
+        let idx = Int(max(0, positionSeconds) / perEp)
+        return min(b, max(a, a + idx))
+    }
+
+    var fileExtensionUpper: String {
+        (path as NSString).pathExtension.uppercased()
+    }
+
+    // умный поиск по номеру (74 находит файл 71-80)
+    func matchesFilter(_ rawQuery: String) -> Bool {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return true }
+        if fileName.lowercased().contains(q) { return true }
+        if let num = Int(q), let (a, b) = episodeRange {
+            return num >= a && num <= b
+        }
+        return false
+    }
+}
+
+// метаданные файлов из поля data
+struct TorrServerData: Codable {
+    let torrServer: TorrServerInner?
+
+    enum CodingKeys: String, CodingKey {
+        case torrServer = "TorrServer"
+    }
+}
+
+struct TorrServerInner: Codable {
+    let files: [TorrentFileStat]?
+
+    enum CodingKeys: String, CodingKey {
+        case files = "Files"
+    }
+}
+
+// раздача в библиотеке torrserver
+struct TorrentItem: Codable, Identifiable, Hashable {
+    let hash: String
+    let title: String?
+    let name: String?
+    let poster: String?
+    let data: String?
+    let timestamp: Int64?
+    let torrentSize: Int64?
+    let stat: Int?
+    let statString: String?
+    let activePeers: Int?
+    let totalPeers: Int?
+    let connectedSeeders: Int?
+    let downloadSpeed: Double?
+    let fileStats: [TorrentFileStat]?
+
+    var id: String { hash }
+
+    var displayTitle: String {
+        if let t = title, !t.isEmpty { return t }
+        if let n = name, !n.isEmpty { return n }
+        return hash
+    }
+
+    var videoFiles: [TorrentFileStat] {
+        var list = fileStats ?? []
+        if list.isEmpty, let dataStr = data, let jsonData = dataStr.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(TorrServerData.self, from: jsonData),
+           let files = parsed.torrServer?.files {
+            list = files
+        }
+        return list
+            .filter { $0.isVideo }
+            .sorted { a, b in
+                a.path.localizedStandardCompare(b.path) == .orderedAscending
+            }
+    }
+
+    var formattedTotalSize: String {
+        guard let size = torrentSize, size > 0 else { return "" }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hash, title, name, poster, data, timestamp, stat
+        case torrentSize = "torrent_size"
+        case statString = "stat_string"
+        case activePeers = "active_peers"
+        case totalPeers = "total_peers"
+        case connectedSeeders = "connected_seeders"
+        case downloadSpeed = "download_speed"
+        case fileStats = "file_stats"
+    }
+}
+
+// результат поиска торрентов
+struct SearchResult: Identifiable, Hashable {
+    let id = UUID()
+    let title: String
+    let magnet: String
+    let size: String
+    let seeders: Int
+    let peers: Int
+    let source: String
+}
+
+// ответ поиска встроенного rutor в torrserver
+struct TorrServerSearchItem: Codable {
+    let title: String?
+    let name: String?
+    let size: String?
+    let magnet: String?
+    let seed: Int?
+    let peer: Int?
+    let tracker: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title = "Title"
+        case name = "Name"
+        case size = "Size"
+        case magnet = "Magnet"
+        case seed = "Seed"
+        case peer = "Peer"
+        case tracker = "Tracker"
+    }
+}
+
+// ответ поиска jacred
+struct JacRedItem: Codable {
+    let title: String?
+    let magnet: String?
+    let sizeName: String?
+    let sid: Int?
+    let pir: Int?
+    let tracker: String?
+}
+
+// запланированное аниме из поиска (без торрента)
+struct PlannedAnime: Codable, Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let originalTitle: String
+    let posterURL: String?
+    let score: String?
+    let year: String?
+}
+
+// прогресс и статус по раздаче и отдельным сериям
+struct TorrentProgress: Codable, Hashable {
+    var lastFileId: Int?
+    var lastEpisodeNumber: Int?
+    var lastPositionSeconds: Int?
+    var watchedFileIds: Set<Int> = []
+    var watchedEpisodes: Set<Int> = []
+    var episodeStatuses: [Int: WatchStatus] = [:]
+    var fileStatuses: [Int: WatchStatus] = [:]
+    var episodePositions: [Int: Int] = [:]
+    var filePositions: [Int: Int] = [:]
+    var status: WatchStatus = .watching
+    var updatedAt: Date = Date()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.lastFileId = try? c.decode(Int.self, forKey: .lastFileId)
+        self.lastEpisodeNumber = try? c.decode(Int.self, forKey: .lastEpisodeNumber)
+        self.lastPositionSeconds = try? c.decode(Int.self, forKey: .lastPositionSeconds)
+        self.watchedFileIds = (try? c.decode(Set<Int>.self, forKey: .watchedFileIds)) ?? []
+        self.watchedEpisodes = (try? c.decode(Set<Int>.self, forKey: .watchedEpisodes)) ?? []
+        self.episodeStatuses = (try? c.decode([Int: WatchStatus].self, forKey: .episodeStatuses)) ?? [:]
+        self.fileStatuses = (try? c.decode([Int: WatchStatus].self, forKey: .fileStatuses)) ?? [:]
+        self.episodePositions = (try? c.decode([Int: Int].self, forKey: .episodePositions)) ?? [:]
+        self.filePositions = (try? c.decode([Int: Int].self, forKey: .filePositions)) ?? [:]
+        self.status = (try? c.decode(WatchStatus.self, forKey: .status)) ?? .watching
+        self.updatedAt = (try? c.decode(Date.self, forKey: .updatedAt)) ?? Date()
+    }
+}
+
+// режимы правой панели (вместо отдельных модальных окон)
+enum DetailSection: Equatable {
+    case torrent
+    case search
+    case settings
+}
+
+// сохраненная закладка на конкретную серию и время
+struct BookmarkItem: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    let torrentHash: String
+    let torrentTitle: String
+    let fileId: Int
+    let episodeNumber: Int
+    let positionSeconds: Int
+    let createdAt: Date
+}
+
+// сохраняемое состояние приложения (включая локальный кэш библиотеки, постеры и закладки)
+struct AppState: Codable {
+    var progress: [String: TorrentProgress] = [:]
+    var plannedAnimes: [PlannedAnime] = []
+    var bookmarks: [BookmarkItem] = []
+    var cachedTorrents: [TorrentItem] = []
+    var fileDurations: [String: Double] = [:]
+    var torrentPosters: [String: String] = [:]
+    var jacredUrl: String = "https://jacred.xyz"
+    var cacheSizeMB: Int = 128
+    var selectedIconId: String = IconManager.defaultIconId
+    var themeMode: AppThemeMode = .system
+    var showAllTab: Bool = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.progress = (try? c.decode([String: TorrentProgress].self, forKey: .progress)) ?? [:]
+        self.plannedAnimes = (try? c.decode([PlannedAnime].self, forKey: .plannedAnimes)) ?? []
+        self.bookmarks = (try? c.decode([BookmarkItem].self, forKey: .bookmarks)) ?? []
+        self.cachedTorrents = (try? c.decode([TorrentItem].self, forKey: .cachedTorrents)) ?? []
+        self.fileDurations = (try? c.decode([String: Double].self, forKey: .fileDurations)) ?? [:]
+        self.torrentPosters = (try? c.decode([String: String].self, forKey: .torrentPosters)) ?? [:]
+        self.jacredUrl = (try? c.decode(String.self, forKey: .jacredUrl)) ?? "https://jacred.xyz"
+        self.cacheSizeMB = (try? c.decode(Int.self, forKey: .cacheSizeMB)) ?? 128
+        self.selectedIconId = (try? c.decode(String.self, forKey: .selectedIconId)) ?? IconManager.defaultIconId
+        self.themeMode = (try? c.decode(AppThemeMode.self, forKey: .themeMode)) ?? .system
+        self.showAllTab = (try? c.decode(Bool.self, forKey: .showAllTab)) ?? false
+    }
+}
+
+// карточка аниме из shikimori
+struct ShikimoriImage: Codable, Hashable {
+    let original: String?
+    let preview: String?
+}
+
+struct ShikimoriAnime: Codable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let russian: String?
+    let image: ShikimoriImage?
+    let kind: String?
+    let score: String?
+    let status: String?
+    let episodes: Int?
+    let episodesAired: Int?
+    let airedOn: String?
+
+    var displayTitle: String {
+        if let ru = russian, !ru.isEmpty { return ru }
+        return name
+    }
+
+    var previewURL: URL? {
+        guard let path = image?.preview ?? image?.original else { return nil }
+        return URL(string: path.hasPrefix("http") ? path : "https://shikimori.io\(path)")
+    }
+
+    var originalURL: URL? {
+        guard let path = image?.original ?? image?.preview else { return nil }
+        return URL(string: path.hasPrefix("http") ? path : "https://shikimori.io\(path)")
+    }
+
+    var yearText: String {
+        guard let aired = airedOn, aired.count >= 4 else { return "" }
+        return String(aired.prefix(4))
+    }
+
+    var episodesText: String {
+        if let ep = episodes, ep > 0 { return "\(ep) сер." }
+        if let aired = episodesAired, aired > 0 { return "\(aired)+ сер." }
+        return ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, russian, image, kind, score, status, episodes
+        case episodesAired = "episodes_aired"
+        case airedOn = "aired_on"
+    }
+}
