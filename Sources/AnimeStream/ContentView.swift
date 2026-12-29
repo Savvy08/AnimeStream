@@ -8,22 +8,20 @@ struct ContentView: View {
     @State private var customMinuteText: String = ""
     @State private var isDropTargeted: Bool = false
 
-    // раскрытые папки серий в сайдбаре (для вкладок просмотрено / планы)
+    // раскрытые папки серий в сайдбаре
     @State private var expandedFolderHashes: Set<String> = []
 
     // выбранная кликом серия (не запускает плеер до нажатия кнопки Смотреть)
     @State private var pickedFileId: Int? = nil
     @State private var pickedEpisode: Int? = nil
 
-    // окно ручного ввода минуты:секунды при добавлении закладки через ПКМ
-    @State private var bookmarkTarget: (torrent: TorrentItem, file: TorrentFileStat, episode: Int)? = nil
-    @State private var bookmarkTimeText: String = ""
-
     // режим массового выделения файлов и серий
     @State private var isSelectionMode: Bool = false
     @State private var selectedFileIds: Set<Int> = []
     @State private var selectedEpisodes: Set<Int> = []
     @State private var bulkMoveTorrentToo: Bool = false
+    @State private var showProfilePopover: Bool = false
+    @State private var sidebarYummyLimit: Int = 40
 
     private let episodeChipColumns = [
         GridItem(.adaptive(minimum: 78, maximum: 96), spacing: 6)
@@ -32,15 +30,25 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
+                .background(AppPalette.sidebar)
         } detail: {
-            switch vm.detailSection {
-            case .settings:
-                SettingsInlineView(vm: vm)
-            case .search:
-                SearchInlineView(vm: vm)
-            case .torrent:
-                detailArea
+            Group {
+                switch vm.detailSection {
+                case .home:
+                    HomeShowcaseView(vm: vm)
+                case .settings:
+                    SettingsInlineView(vm: vm)
+                case .search:
+                    SearchInlineView(vm: vm)
+                case .torrent:
+                    detailArea
+                case .online(let animeId, let title, let posterURL):
+                    OnlinePlayerInlineView(vm: vm, animeId: animeId, title: title, posterURL: posterURL)
+                }
             }
+            .background(AppPalette.canvas)
+            .ignoresSafeArea(.container, edges: .top)
+            .animation(vm.uiAnimation, value: vm.detailSection)
         }
         .frame(minWidth: 940, minHeight: 600)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -55,134 +63,134 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    Task { await vm.refreshTorrents(forceFetchSelected: true) }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                }
-                .disabled(!vm.isServerReady)
-
-                Button {
-                    vm.detailSection = (vm.detailSection == .settings) ? .torrent : .settings
-                } label: {
-                    Label("Настройки", systemImage: vm.detailSection == .settings ? "slider.horizontal.3" : "gearshape")
-                }
-                .help("Открыть настройки внутри окна")
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { bookmarkTarget != nil },
-            set: { if !$0 { bookmarkTarget = nil } }
-        )) {
-            if let target = bookmarkTarget {
-                bookmarkTimeSheet(torrent: target.torrent, file: target.file, episode: target.episode)
-            }
-        }
     }
 
-    // боковая панель с равными кнопками, постерами, папками и закладками
+    // боковая панель с вкладками статусов, пространствами и сортировкой
     private var sidebar: some View {
-        let items = vm.filteredTorrents(for: vm.activeTab)
-        let showPlans = (vm.activeTab == .planned || vm.activeTab == .all)
-        let showBookmarks = (vm.activeTab == .bookmarks)
-        let q = vm.librarySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let plans = showPlans ? vm.appState.plannedAnimes.filter { q.isEmpty || $0.title.lowercased().contains(q) } : []
-        let bookmarks = showBookmarks ? vm.appState.bookmarks.filter { q.isEmpty || $0.torrentTitle.lowercased().contains(q) || String($0.episodeNumber).contains(q) } : []
+        let showTorrents = vm.appState.combineWorkspaces || vm.appState.activeWorkspace == .torrents
+        let showYummy = vm.appState.combineWorkspaces || vm.appState.activeWorkspace == .yummyanime
+        let items = showTorrents ? vm.filteredTorrents(for: vm.activeTab) : []
+        let yummyItems = showYummy ? vm.filteredYummyEntries(for: vm.activeTab) : []
         let tabs = vm.visibleTabs
 
         return VStack(spacing: 0) {
             VStack(spacing: 8) {
-                // кнопка поиска и добавления в спокойном нативном стиле
-                Button {
-                    vm.detailSection = .search
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plus.magnifyingglass")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text("Поиск и добавление")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.primary)
-                        Spacer()
+                // верхняя навигация: главная витрина и поиск (равные спокойные кнопки)
+                HStack(spacing: 6) {
+                    Button {
+                        vm.detailSection = .home
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "house")
+                                .font(.subheadline)
+                                .foregroundStyle(vm.detailSection == .home ? Color.accentColor : .secondary)
+                            Text("Главная")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(vm.detailSection == .home ? Color.accentColor.opacity(0.14) : AppPalette.surface)
+                        .cornerRadius(9)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(vm.detailSection == .home ? Color.accentColor.opacity(0.45) : AppPalette.border, lineWidth: 1)
+                        )
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity)
-                    .background(vm.detailSection == .search ? Color.primary.opacity(0.10) : Color(nsColor: .controlBackgroundColor).opacity(0.65))
-                    .cornerRadius(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(vm.detailSection == .search ? Color.secondary.opacity(0.45) : Color.secondary.opacity(0.16), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                // вкладки статусов и закладки (все равные по стилю)
+                    Button {
+                        vm.detailSection = .search
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundStyle(vm.detailSection == .search ? Color.accentColor : .secondary)
+                            Text("Поиск")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(vm.detailSection == .search ? Color.accentColor.opacity(0.14) : AppPalette.surface)
+                        .cornerRadius(9)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(vm.detailSection == .search ? Color.accentColor.opacity(0.45) : AppPalette.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // вкладки статусов (четыре равные кнопки, цифры никогда не переносятся)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach(tabs) { tab in
                         tabButton(tab)
                     }
                 }
 
-                // поиск по своей библиотеке
+                // поиск по библиотеке и кнопка сортировки
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Поиск в библиотеке...", text: $vm.librarySearch)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                    if !vm.librarySearch.isEmpty {
-                        Button {
-                            vm.librarySearch = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Поиск в библиотеке...", text: $vm.librarySearch)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline)
+                        if !vm.librarySearch.isEmpty {
+                            Button {
+                                vm.librarySearch = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(AppPalette.input)
+                    .cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border))
+
+                    Menu {
+                        ForEach(LibrarySortOrder.allCases) { order in
+                            Button {
+                                vm.setSortOrder(order)
+                            } label: {
+                                HStack {
+                                    Text(order.title)
+                                    if vm.appState.sortOrder == order {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(AppPalette.surface)
+                            .cornerRadius(8)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Сортировка: \(vm.appState.sortOrder.title)")
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.18)))
             }
             .padding(10)
 
             Divider()
 
-            if showBookmarks {
-                if bookmarks.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "bookmark")
-                            .font(.system(size: 26))
-                            .foregroundStyle(.secondary)
-                        Text("Закладок пока нет")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text("Нажми ПКМ по любой серии и выбери «В закладки»")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(bookmarks) { bm in
-                                bookmarkRow(bm)
-                            }
-                        }
-                        .padding(10)
-                    }
-                }
-            } else if items.isEmpty && plans.isEmpty {
+            if items.isEmpty && yummyItems.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "film.stack")
                         .font(.system(size: 28))
@@ -193,58 +201,124 @@ struct ContentView: View {
                     Button("Найти или добавить") {
                         vm.detailSection = .search
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(items) { item in
-                            sidebarCard(item)
-                                .contextMenu {
-                                    Menu("Перенести тайтл в...") {
-                                        ForEach(WatchStatus.allCases) { st in
-                                            Button {
-                                                vm.setStatus(st, for: item.hash)
-                                            } label: {
-                                                Label(st.title, systemImage: st.systemImage)
+                        if !items.isEmpty {
+                            if vm.appState.combineWorkspaces && !yummyItems.isEmpty {
+                                HStack {
+                                    Text("Торренты")
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 4)
+                            }
+
+                            ForEach(items) { item in
+                                sidebarCard(item)
+                                    .contextMenu {
+                                        Menu("Перенести тайтл в...") {
+                                            ForEach(WatchStatus.allCases) { st in
+                                                Button {
+                                                    vm.setStatus(st, for: item.hash)
+                                                } label: {
+                                                    Label(st.title, systemImage: st.systemImage)
+                                                }
                                             }
                                         }
+                                        Button("Обновить список серий") {
+                                            Task { await vm.fetchMetadataOnce(hash: item.hash) }
+                                        }
+                                        Button("Очистить RAM-кэш") {
+                                            Task { await vm.dropCache(item.hash) }
+                                        }
+                                        Divider()
+                                        Button("Удалить из библиотеки", role: .destructive) {
+                                            Task { await vm.removeTorrent(item.hash) }
+                                        }
                                     }
-                                    Button("Обновить список серий") {
-                                        Task { await vm.fetchMetadataOnce(hash: item.hash) }
-                                    }
-                                    Button("Очистить RAM-кэш") {
-                                        Task { await vm.dropCache(item.hash) }
-                                    }
-                                    Divider()
-                                    Button("Удалить из библиотеки", role: .destructive) {
-                                        Task { await vm.removeTorrent(item.hash) }
-                                    }
-                                }
+                            }
                         }
 
-                        if !plans.isEmpty {
-                            HStack {
-                                Text("Запланированные аниме")
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
+                        if !yummyItems.isEmpty {
+                            if vm.appState.combineWorkspaces && !items.isEmpty {
+                                HStack {
+                                    Text("YummyAnime")
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.top, 6)
+                                .padding(.horizontal, 4)
                             }
-                            .padding(.top, 6)
-                            .padding(.horizontal, 4)
 
-                            ForEach(plans) { plan in
-                                plannedRow(plan)
+                            ForEach(yummyItems.prefix(sidebarYummyLimit)) { entry in
+                                yummySidebarRow(entry)
+                            }
+
+                            if yummyItems.count > sidebarYummyLimit {
+                                Button("Показать еще (\(min(40, yummyItems.count - sidebarYummyLimit)) из \(yummyItems.count - sidebarYummyLimit))") {
+                                    sidebarYummyLimit += 40
+                                }
+                                .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 4)
                             }
                         }
                     }
                     .padding(10)
                 }
             }
+
+            // нижняя панель: профиль, настройки, обновление и пространства (только иконки)
+            Divider()
+            HStack(spacing: 6) {
+                profileIconButton
+
+                Button {
+                    vm.detailSection = (vm.detailSection == .settings) ? (vm.selectedTorrent != nil ? .torrent : .home) : .settings
+                } label: {
+                    Image(systemName: vm.detailSection == .settings ? "gearshape.fill" : "gearshape")
+                        .font(.system(size: 14))
+                        .foregroundStyle(vm.detailSection == .settings ? Color.accentColor : .secondary)
+                        .frame(width: 30, height: 30)
+                        .background(vm.detailSection == .settings ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .help("Настройки")
+
+                Button {
+                    Task { await vm.refreshTorrents(forceFetchSelected: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .disabled(!vm.isServerReady)
+                .help("Обновить список раздач")
+
+                if !vm.appState.combineWorkspaces {
+                    Spacer()
+                    ForEach(AppWorkspace.allCases) { ws in
+                        workspaceIconButton(ws)
+                    }
+                } else {
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
 
             Divider()
             HStack(spacing: 6) {
@@ -260,14 +334,260 @@ struct ContentView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
         }
-        .navigationSplitViewColumnWidth(min: 285, ideal: 305, max: 360)
+        .navigationSplitViewColumnWidth(min: 315, ideal: 335, max: 390)
+    }
+
+    // иконка профиля yummyanime в сайдбаре с компактным поповером
+    private var profileIconButton: some View {
+        let profile = vm.appState.yummyProfile
+        return Button {
+            showProfilePopover.toggle()
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                if profile.isConnected, let urlStr = profile.avatarURL, let url = URL(string: urlStr) {
+                    CachedPosterView(url: url)
+                        .frame(width: 24, height: 24)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: profile.isConnected ? "person.crop.circle.fill" : "person.crop.circle")
+                        .font(.system(size: 18))
+                        .foregroundStyle(profile.isConnected ? Color.accentColor : .secondary)
+                        .frame(width: 24, height: 24)
+                }
+
+                if profile.isConnected {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                        .overlay(Circle().stroke(AppPalette.sidebar, lineWidth: 1))
+                }
+            }
+            .frame(width: 34, height: 32)
+            .background(showProfilePopover ? Color.primary.opacity(0.08) : Color.clear)
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+        .help(profile.isConnected ? "Профиль YummyAnime: \(profile.nickname)" : "Подключить профиль YummyAnime")
+        .popover(isPresented: $showProfilePopover, arrowEdge: .trailing) {
+            YummyProfilePopoverView(vm: vm)
+        }
+    }
+
+    // кнопка пространства только с иконкой без подписи
+    private func workspaceIconButton(_ ws: AppWorkspace) -> some View {
+        let isActive = (vm.appState.activeWorkspace == ws)
+        return Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                vm.setWorkspace(ws)
+            }
+        } label: {
+            ZStack {
+                if ws == .yummyanime {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isActive ? Color(red: 0.90, green: 0.28, blue: 0.42) : Color.secondary.opacity(0.18))
+                        .frame(width: 24, height: 24)
+                    Text("Y")
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        .foregroundStyle(isActive ? .white : .secondary)
+                } else {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.18))
+                        .frame(width: 24, height: 24)
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isActive ? .white : .secondary)
+                }
+            }
+            .frame(width: 38, height: 32)
+            .background(isActive ? Color.primary.opacity(0.08) : Color.clear)
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isActive ? Color.secondary.opacity(0.35) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(ws.title)
+    }
+
+    // карточка тайтла пространства yummyanime в сайдбаре с папкой в стиле arc
+    private func yummySidebarRow(_ entry: YummyLibraryEntry) -> some View {
+        let isOpened: Bool = {
+            if case .online(let animeId, _, _) = vm.detailSection {
+                return animeId == entry.id
+            }
+            return false
+        }()
+        let expandKey = "yummy_\(entry.status.rawValue)_\(entry.id)"
+        let isExpanded = expandedFolderHashes.contains(expandKey)
+        let fst = entry.status
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                CachedPosterView(url: entry.posterURL.flatMap { URL(string: $0) }, pixelSize: 120)
+                    .frame(width: 40, height: 56)
+                    .clipped()
+                    .cornerRadius(6)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.title)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .lineLimit(2)
+
+                    HStack(spacing: 6) {
+                        if let score = entry.score, score > 0 {
+                            Label(String(format: "%.1f", score), systemImage: "star.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        if let year = entry.year, !year.isEmpty {
+                            Text(year)
+                        }
+                        if entry.watchedEpisodes > 0 {
+                            Text("Сер. \(entry.watchedEpisodes)")
+                                .foregroundStyle(statusColor(entry.status))
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(vm.uiAnimation) {
+                    vm.detailSection = .online(
+                        animeId: entry.id,
+                        title: entry.title,
+                        posterURL: entry.posterURL.flatMap { URL(string: $0) }
+                    )
+                }
+            }
+
+            // папка статуса в стиле браузера arc только для вкладок просмотрено, планы и отложено (не для смотрю)
+            if vm.activeTab == .completed || vm.activeTab == .planned || vm.activeTab == .onHold {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            if isExpanded {
+                                expandedFolderHashes.remove(expandKey)
+                            } else {
+                                expandedFolderHashes.insert(expandKey)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isExpanded ? "folder.fill" : "folder")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(statusColor(fst))
+                            Text(fst.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                            if let total = entry.totalEpisodes, total > 0 {
+                                Text("\(total) сер.")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(statusColor(fst).opacity(0.18))
+                                    .foregroundStyle(statusColor(fst))
+                                    .cornerRadius(5)
+                            }
+                            Spacer()
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(AppPalette.surfaceElevated)
+                        .cornerRadius(8)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded {
+                        HStack(spacing: 6) {
+                            Button {
+                                vm.detailSection = .online(
+                                    animeId: entry.id,
+                                    title: entry.title,
+                                    posterURL: entry.posterURL.flatMap { URL(string: $0) }
+                                )
+                            } label: {
+                                Label("Онлайн", systemImage: "play.tv")
+                                    .font(.caption)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
+
+                            Button {
+                                vm.searchQuery = entry.title
+                                vm.detailSection = .search
+                                Task { await vm.runSearch(fallbackEnglishQuery: entry.originalTitle) }
+                            } label: {
+                                Label("Раздачи", systemImage: "magnifyingglass")
+                                    .font(.caption)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isOpened ? Color.accentColor.opacity(0.16) : AppPalette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isOpened ? Color.accentColor.opacity(0.5) : AppPalette.border, lineWidth: 1)
+        )
+        .contextMenu {
+            Button {
+                vm.detailSection = .online(
+                    animeId: entry.id,
+                    title: entry.title,
+                    posterURL: entry.posterURL.flatMap { URL(string: $0) }
+                )
+            } label: {
+                Label("Смотреть онлайн", systemImage: "play.tv")
+            }
+            Button {
+                vm.searchQuery = entry.title
+                vm.detailSection = .search
+                Task { await vm.runSearch(fallbackEnglishQuery: entry.originalTitle) }
+            } label: {
+                Label("Найти торрент-раздачи", systemImage: "magnifyingglass")
+            }
+            Divider()
+            Menu("Перенести в...") {
+                ForEach(WatchStatus.allCases) { st in
+                    Button {
+                        vm.setYummyStatus(st, animeId: entry.id)
+                    } label: {
+                        Label(st.title, systemImage: st.systemImage)
+                    }
+                }
+            }
+            Divider()
+            Button("Удалить из списка", role: .destructive) {
+                vm.removeYummyEntry(animeId: entry.id)
+            }
+        }
     }
 
     private func tabButton(_ tab: LibraryTab) -> some View {
         let active = (vm.activeTab == tab)
         let count = vm.countForTab(tab)
         return Button {
-            vm.activeTab = tab
+            withAnimation(vm.uiAnimation) {
+                vm.activeTab = tab
+            }
         } label: {
             HStack(spacing: 4) {
                 Text(tab.title)
@@ -278,8 +598,10 @@ struct ContentView: View {
                 Text("\(count)")
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                     .background(active ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14))
                     .foregroundStyle(active ? Color.accentColor : .secondary)
                     .cornerRadius(5)
@@ -287,17 +609,17 @@ struct ContentView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(active ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            .background(active ? Color.accentColor.opacity(0.16) : AppPalette.surface)
             .cornerRadius(8)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(active ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.14), lineWidth: 1)
+                    .stroke(active ? Color.accentColor.opacity(0.45) : AppPalette.border, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
     }
 
-    // карточка в сайдбаре с постером и раскрывающейся папкой серий для текущей вкладки
+    // карточка в сайдбаре с постером и крупной папкой серий в стиле arc
     private func sidebarCard(_ item: TorrentItem) -> some View {
         let isSelected = (vm.detailSection == .torrent && vm.selectedTorrentHash == item.hash)
         let total = item.videoFiles.count
@@ -307,22 +629,22 @@ struct ContentView: View {
         let st = vm.status(for: item.hash)
         let ratio: Double = total > 0 ? Double(watched) / Double(total) : 0
 
-        // серии в папке для активной вкладки (например просмотренные или в планах)
         let folderStatus: WatchStatus? = {
             switch vm.activeTab {
-            case .watching: return .watching
             case .completed: return .completed
             case .planned: return .planned
-            case .bookmarks, .all: return nil
+            case .onHold: return .onHold
+            case .watching, .all: return nil
             }
         }()
         let folderEpisodes = folderStatus.map { vm.episodesWithStatus($0, for: item.hash) } ?? []
-        let isExpanded = expandedFolderHashes.contains(item.hash)
+        let expandKey = "\(folderStatus?.rawValue ?? "all")_\(item.hash)"
+        let isExpanded = expandedFolderHashes.contains(expandKey)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 9) {
-                // постер аниме из shikimori (с локальным кэшем)
-                CachedPosterView(url: vm.posterURL(for: item.hash))
+                // мини-постер в сайдбаре (120px даунсемплинг для плавного скролла)
+                CachedPosterView(url: vm.posterURL(for: item.hash), pixelSize: 120)
                     .frame(width: 40, height: 56)
                     .clipped()
                     .cornerRadius(6)
@@ -366,39 +688,49 @@ struct ContentView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                resetSelection()
-                vm.selectTorrent(item.hash)
+                withAnimation(vm.uiAnimation) {
+                    resetSelection()
+                    vm.selectTorrent(item.hash)
+                }
             }
 
-            // папка серий в текущей вкладке (как в watchmark)
-            if !folderEpisodes.isEmpty, let fst = folderStatus {
-                VStack(alignment: .leading, spacing: 6) {
+            // крупная папка серий в стиле браузера arc (для всех вкладок)
+            if let fst = folderStatus, !folderEpisodes.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             if isExpanded {
-                                expandedFolderHashes.remove(item.hash)
+                                expandedFolderHashes.remove(expandKey)
                             } else {
-                                expandedFolderHashes.insert(item.hash)
+                                expandedFolderHashes.insert(expandKey)
                             }
                         }
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 8) {
                             Image(systemName: isExpanded ? "folder.fill" : "folder")
-                                .font(.caption2)
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(statusColor(fst))
-                            Text("Серии в «\(fst.title)»: \(folderEpisodes.count)")
-                                .font(.caption2)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.secondary)
+                            Text("\(fst.title)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text("\(folderEpisodes.count)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(statusColor(fst).opacity(0.18))
+                                .foregroundStyle(statusColor(fst))
+                                .cornerRadius(5)
                             Spacer()
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(statusColor(fst).opacity(0.10))
-                        .cornerRadius(6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(AppPalette.surfaceElevated)
+                        .cornerRadius(8)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
 
@@ -414,7 +746,7 @@ struct ContentView: View {
                                         .font(.system(size: 10, weight: .medium))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 3)
-                                        .background(Color(nsColor: .windowBackgroundColor).opacity(0.85))
+                                        .background(AppPalette.input)
                                         .cornerRadius(5)
                                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(statusColor(fst).opacity(0.35), lineWidth: 1))
                                 }
@@ -429,11 +761,11 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                .fill(isSelected ? Color.accentColor.opacity(0.16) : AppPalette.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isSelected ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.12), lineWidth: 1)
+                .stroke(isSelected ? Color.accentColor.opacity(0.5) : AppPalette.border, lineWidth: 1)
         )
     }
 
@@ -475,8 +807,7 @@ struct ContentView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
             .help("Найти раздачи")
         }
         .padding(8)
@@ -581,11 +912,17 @@ struct ContentView: View {
 
             if let torrent = vm.selectedTorrent {
                 torrentHeader(torrent)
-                if isSelectionMode {
-                    bulkActionBar(torrent)
-                }
                 Divider()
                 episodesList(torrent)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if isSelectionMode {
+                            VStack(spacing: 0) {
+                                Divider()
+                                bulkActionBar(torrent)
+                            }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "play.rectangle.on.rectangle")
@@ -628,94 +965,124 @@ struct ContentView: View {
         let currentStatus = vm.status(for: torrent.hash)
         let lastEp = vm.lastEpisodeNumber(torrentHash: torrent.hash)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                // постер аниме в шапке
+        return VStack(alignment: .leading, spacing: 14) {
+            // шапка тайтла с баннером без тяжелого блюра (по мотивам seanime)
+            ZStack(alignment: .leading) {
                 if let pUrl = vm.posterURL(for: torrent.hash) {
                     CachedPosterView(url: pUrl)
-                        .frame(width: 48, height: 68)
+                        .frame(height: 148)
+                        .frame(maxWidth: .infinity)
                         .clipped()
-                        .cornerRadius(7)
+                        .opacity(0.18)
                 }
+                LinearGradient(
+                    colors: [
+                        AppPalette.surface.opacity(0.92),
+                        AppPalette.surface.opacity(0.75),
+                        AppPalette.canvas.opacity(0.96)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(torrent.displayTitle)
-                        .font(.title3)
-                        .fontWeight(.semibold)
-                        .lineLimit(2)
+                HStack(alignment: .center, spacing: 16) {
+                    CachedPosterView(url: vm.posterURL(for: torrent.hash))
+                        .frame(width: 78, height: 112)
+                        .clipped()
+                        .cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12), lineWidth: 1))
 
-                    HStack(spacing: 8) {
-                        Menu {
-                            ForEach(WatchStatus.allCases) { st in
-                                Button {
-                                    vm.setStatus(st, for: torrent.hash)
-                                } label: {
-                                    Label(st.title, systemImage: st.systemImage)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(torrent.displayTitle)
+                            .font(.title2)
+                            .fontWeight(.semibold)
+                            .lineLimit(2)
+
+                        HStack(spacing: 8) {
+                            Menu {
+                                ForEach(WatchStatus.allCases) { st in
+                                    Button {
+                                        vm.setStatus(st, for: torrent.hash)
+                                    } label: {
+                                        Label(st.title, systemImage: st.systemImage)
+                                    }
                                 }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: currentStatus.systemImage)
+                                    Text(currentStatus.title)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8))
+                                }
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(statusColor(currentStatus).opacity(0.16))
+                                .foregroundStyle(statusColor(currentStatus))
+                                .cornerRadius(7)
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: currentStatus.systemImage)
-                                Text(currentStatus.title)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8))
-                            }
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(statusColor(currentStatus).opacity(0.16))
-                            .foregroundStyle(statusColor(currentStatus))
-                            .cornerRadius(6)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
 
-                        ForEach(badges, id: \.self) { badge in
-                            Text(badge)
-                                .font(.system(size: 10, weight: .bold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.secondary.opacity(0.15))
-                                .foregroundStyle(.primary)
-                                .cornerRadius(5)
+                            ForEach(badges, id: \.self) { badge in
+                                Text(badge)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.08))
+                                    .foregroundStyle(.primary)
+                                    .cornerRadius(6)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            if let file = nextFile {
+                                let isLoading = (vm.loadingFileId == file.id)
+                                Button {
+                                    let startSec = customStartSeconds()
+                                    vm.playEpisode(
+                                        torrentHash: torrent.hash,
+                                        file: file,
+                                        torrentTitle: torrent.displayTitle,
+                                        episodeNumber: lastEp,
+                                        startSeconds: startSec
+                                    )
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isLoading {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Image(systemName: "play.fill")
+                                        }
+                                        let label = lastEp.map { "Продолжить: сер. \($0)" }
+                                            ?? (file.episodeLabel.map { "Смотреть: \($0)" } ?? "Открыть в IINA")
+                                        Text(label)
+                                            .fontWeight(.medium)
+                                    }
+                                    .padding(.horizontal, 4)
+                                }
+                                .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
+                                .disabled(isLoading)
+                            }
+
+                            Button {
+                                vm.openOnlinePlayer(forTitle: torrent.displayTitle, posterURL: vm.posterURL(for: torrent.hash))
+                            } label: {
+                                Label("Онлайн", systemImage: "play.tv")
+                            }
+                            .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+                            .help("Открыть встроенный онлайн-плеер YummyAnime")
                         }
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
 
-                Spacer()
-
-                if let file = nextFile {
-                    let isLoading = (vm.loadingFileId == file.id)
-                    Button {
-                        let startSec = customStartSeconds()
-                        vm.playEpisode(
-                            torrentHash: torrent.hash,
-                            file: file,
-                            torrentTitle: torrent.displayTitle,
-                            episodeNumber: lastEp,
-                            startSeconds: startSec
-                        )
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isLoading {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "play.fill")
-                            }
-                            let label = lastEp.map { "Продолжить: сер. \($0)" }
-                                ?? (file.episodeLabel.map { "Смотреть: \($0)" } ?? "Открыть в IINA")
-                            Text(label)
-                                .fontWeight(.medium)
-                        }
-                        .padding(.horizontal, 4)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(isLoading)
+                    Spacer(minLength: 0)
                 }
+                .padding(16)
             }
+            .frame(height: 148)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppPalette.border, lineWidth: 1))
 
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -737,9 +1104,9 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(AppPalette.input)
                 .cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.22)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border))
 
                 HStack(spacing: 5) {
                     Image(systemName: "clock")
@@ -752,9 +1119,9 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(AppPalette.input)
                 .cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.22)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border))
                 .help("Запустить с конкретной минуты (например 52 или 52:30)")
 
                 Button {
@@ -766,105 +1133,73 @@ struct ContentView: View {
                 } label: {
                     Label(isSelectionMode ? "Готово" : "Выбрать", systemImage: isSelectionMode ? "checkmark" : "checklist")
                 }
-                .buttonStyle(.bordered)
-                .tint(isSelectionMode ? .accentColor : nil)
+                .buttonStyle(AppButtonStyle(variant: isSelectionMode ? .primary : .secondary, compact: true))
                 .help("Выделить серии стаком и перенести в нужную вкладку")
             }
         }
-        .padding(14)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .background(AppPalette.canvas)
     }
 
     // окно ручного ввода минуты и секунды для закладки
-    private func bookmarkTimeSheet(torrent: TorrentItem, file: TorrentFileStat, episode: Int) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Закладка: Серия \(episode)")
-                .font(.headline)
-
-            Text(torrent.displayTitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Минута и секунда (например 52:30 или 45)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("52:30", text: $bookmarkTimeText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let secs = parseTimeString(bookmarkTimeText) ?? 0
-                        vm.addBookmark(torrent: torrent, file: file, episodeNumber: episode, seconds: secs)
-                        bookmarkTarget = nil
-                    }
-            }
-
-            HStack {
-                Spacer()
-                Button("Отмена") {
-                    bookmarkTarget = nil
-                }
-                Button("Сохранить") {
-                    let secs = parseTimeString(bookmarkTimeText) ?? 0
-                    vm.addBookmark(torrent: torrent, file: file, episodeNumber: episode, seconds: secs)
-                    bookmarkTarget = nil
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(16)
-        .frame(width: 300)
-    }
-
+    // плавающая нижняя панель массового выделения (не сдвигает скролл, ровные кнопки в 1 строку)
     private func bulkActionBar(_ torrent: TorrentItem) -> some View {
         let totalSelected = selectedFileIds.count + selectedEpisodes.count
-        return HStack(spacing: 10) {
-            Button {
-                let allIds = Set(torrent.videoFiles.map { $0.id })
-                if selectedFileIds.count == allIds.count {
-                    selectedFileIds.removeAll()
-                    selectedEpisodes.removeAll()
-                } else {
-                    selectedFileIds = allIds
-                }
-            } label: {
-                Text(selectedFileIds.count == torrent.videoFiles.count ? "Снять все" : "Выбрать все")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Text("Выбрано: \(totalSelected)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Toggle("И перенести тайтл", isOn: $bulkMoveTorrentToo)
-                .toggleStyle(.checkbox)
-                .font(.caption)
-
-            Spacer()
-
-            ForEach(WatchStatus.allCases) { st in
+        return VStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Button {
-                    vm.applyBulkStatus(
-                        torrent: torrent,
-                        selectedFileIds: selectedFileIds,
-                        selectedEpisodes: selectedEpisodes,
-                        status: st,
-                        alsoMoveTorrent: bulkMoveTorrentToo
-                    )
-                    resetSelection()
+                    let allIds = Set(torrent.videoFiles.map { $0.id })
+                    if selectedFileIds.count == allIds.count {
+                        selectedFileIds.removeAll()
+                        selectedEpisodes.removeAll()
+                    } else {
+                        selectedFileIds = allIds
+                    }
                 } label: {
-                    Label(st.title, systemImage: st.systemImage)
+                    Text(selectedFileIds.count == torrent.videoFiles.count ? "Снять все" : "Выбрать все")
                 }
-                .buttonStyle(.bordered)
-                .tint(statusColor(st))
-                .controlSize(.small)
-                .disabled(totalSelected == 0)
+                .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+
+                Text("Выбрано: \(totalSelected)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Toggle("И перенести тайтл", isOn: $bulkMoveTorrentToo)
+                    .toggleStyle(AppCheckboxToggleStyle())
+                    .font(.subheadline)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(WatchStatus.allCases) { st in
+                    Button {
+                        vm.applyBulkStatus(
+                            torrent: torrent,
+                            selectedFileIds: selectedFileIds,
+                            selectedEpisodes: selectedEpisodes,
+                            status: st,
+                            alsoMoveTorrent: bulkMoveTorrentToo
+                        )
+                        resetSelection()
+                    } label: {
+                        Label(st.title, systemImage: st.systemImage)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AppButtonStyle(variant: .secondary, compact: false))
+                    .disabled(totalSelected == 0)
+                    .opacity(totalSelected == 0 ? 0.55 : 1.0)
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(0.08))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(AppPalette.surface)
     }
 
     private func episodesList(_ torrent: TorrentItem) -> some View {
@@ -1012,7 +1347,7 @@ struct ContentView: View {
 
                 Spacer()
 
-                if file.isMultiEpisodePack && cachedDur == nil {
+                if vm.appState.showTimecodesButton && file.isMultiEpisodePack && cachedDur == nil {
                     Button {
                         Task { await vm.probeFileDuration(hash: torrent.hash, fileId: file.id) }
                     } label: {
@@ -1022,19 +1357,30 @@ struct ContentView: View {
                             Label("Таймкоды", systemImage: "clock.arrow.circlepath")
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
                     .disabled(isProbing || !vm.isServerReady)
                 }
 
                 Menu {
                     fileContextItems(torrent: torrent, file: file)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .frame(width: 32, height: 30)
+                        .background(
+                            LinearGradient(
+                                colors: [AppPalette.surfaceElevated, AppPalette.surface],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .cornerRadius(8)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.borderHover, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Действия и статусы")
 
@@ -1076,9 +1422,7 @@ struct ContentView: View {
                     }
                     .frame(minWidth: 94)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(isLast ? .accentColor : .blue.opacity(0.85))
-                .controlSize(.regular)
+                .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
                 .disabled(isLoading)
             }
 
@@ -1119,12 +1463,23 @@ struct ContentView: View {
                                             .font(.system(size: 10))
                                             .foregroundStyle(isEpSelected ? Color.accentColor : .secondary)
                                     } else if let st = epSt {
-                                        Image(systemName: st == .completed ? "checkmark" : (st == .planned ? "bookmark.fill" : "play.fill"))
-                                            .font(.system(size: 8, weight: .bold))
-                                            .foregroundStyle(statusColor(st))
+                                        if st == .completed {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(AppPalette.completedCheck)
+                                        } else {
+                                            Image(systemName: st == .planned ? "bookmark.fill" : (st == .onHold ? "pause.fill" : "play.fill"))
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundStyle(statusColor(st))
+                                        }
                                     }
                                     Text("Сер. \(ep)")
                                         .font(.system(size: 11, weight: (isPicked || isCurrentWatching) ? .bold : .semibold))
+                                    if isSelectionMode && epSt == .completed {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(AppPalette.completedCheck)
+                                    }
                                 }
                                 let displaySec = savedSec ?? startSec
                                 Text(displaySec == 0 ? "0:00" : (savedSec != nil ? vm.formatMinute(displaySec) : "~\(vm.formatMinute(displaySec))"))
@@ -1138,7 +1493,7 @@ struct ContentView: View {
                                 isEpSelected ? Color.accentColor.opacity(0.28) :
                                 isCurrentWatching ? Color.accentColor.opacity(0.16) :
                                 isPicked ? Color.primary.opacity(0.09) :
-                                (epSt.map { statusColor($0).opacity(0.10) } ?? Color(nsColor: .windowBackgroundColor).opacity(0.8))
+                                (epSt.map { statusColor($0).opacity(0.12) } ?? AppPalette.input)
                             )
                             .cornerRadius(7)
                             .overlay(
@@ -1163,40 +1518,28 @@ struct ContentView: View {
                                     startSeconds: savedSec ?? startSec
                                 )
                             } label: {
-                                Label("Смотреть (~\(vm.formatMinute(savedSec ?? startSec)))", systemImage: "play.fill")
-                            }
-                            Divider()
-                            Button {
-                                vm.addBookmark(torrent: torrent, file: file, episodeNumber: ep, seconds: savedSec ?? startSec)
-                            } label: {
-                                Label("В закладки (\(vm.formatMinute(savedSec ?? startSec)))", systemImage: "bookmark")
-                            }
-                            Button {
-                                bookmarkTimeText = vm.formatMinute(savedSec ?? startSec)
-                                bookmarkTarget = (torrent: torrent, file: file, episode: ep)
-                            } label: {
-                                Label("В закладки с минутой и секундой...", systemImage: "clock.badge.plus")
+                                Label("Смотреть с \(vm.formatMinute(savedSec ?? startSec))", systemImage: "play.fill")
                             }
                             Divider()
                             ForEach(WatchStatus.allCases) { st in
                                 Button {
                                     vm.setEpisodeStatus(st, torrentHash: torrent.hash, fileId: file.id, episode: ep)
                                 } label: {
-                                    Label("Серия \(ep) -> \(st.title)", systemImage: st.systemImage)
+                                    Label(st.title, systemImage: epSt == st ? "checkmark" : st.systemImage)
                                 }
                             }
                             if epSt != nil || savedSec != nil || lastEp == ep {
                                 Button {
                                     vm.clearEpisodeStatus(torrentHash: torrent.hash, episode: ep)
                                 } label: {
-                                    Label("Сбросить статус серии", systemImage: "xmark.circle")
+                                    Label("Сбросить статус", systemImage: "xmark.circle")
                                 }
                             }
                             Divider()
                             Button {
                                 vm.markEpisodesUpTo(torrent: torrent, targetEpisode: ep)
                             } label: {
-                                Label("Отметить серии 1-\(ep) как Просмотрено", systemImage: "checkmark.circle.badge.plus")
+                                Label("Просмотрено до серии \(ep)", systemImage: "checkmark.circle.badge.plus")
                             }
                         }
                     }
@@ -1206,12 +1549,12 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isFileSelected ? Color.accentColor.opacity(0.14) : (isLast ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.7)))
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isFileSelected ? Color.accentColor.opacity(0.16) : (isLast ? Color.accentColor.opacity(0.08) : AppPalette.surface))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke((isFileSelected || isLast) ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.14), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12)
+                .stroke((isFileSelected || isLast) ? Color.accentColor.opacity(0.45) : AppPalette.border, lineWidth: 1)
         )
         .contextMenu {
             fileContextItems(torrent: torrent, file: file)
@@ -1220,26 +1563,19 @@ struct ContentView: View {
 
     @ViewBuilder
     private func fileContextItems(torrent: TorrentItem, file: TorrentFileStat) -> some View {
+        let currentSt = vm.fileStatus(torrentHash: torrent.hash, fileId: file.id)
         ForEach(WatchStatus.allCases) { st in
             Button {
                 vm.setFileStatus(st, torrentHash: torrent.hash, fileId: file.id)
             } label: {
-                Label("В «\(st.title)»", systemImage: st.systemImage)
+                Label(st.title, systemImage: currentSt == st ? "checkmark" : st.systemImage)
             }
         }
-        Button {
-            vm.clearFileStatus(torrent: torrent, file: file)
-        } label: {
-            Label("Сбросить статус", systemImage: "xmark.circle")
-        }
-        if let (startEp, _) = file.episodeRange, !file.isMultiEpisodePack {
-            Divider()
+        if currentSt != nil {
             Button {
-                let sec = vm.savedPosition(torrentHash: torrent.hash, fileId: file.id, episode: startEp) ?? 0
-                bookmarkTimeText = vm.formatMinute(sec)
-                bookmarkTarget = (torrent: torrent, file: file, episode: startEp)
+                vm.clearFileStatus(torrent: torrent, file: file)
             } label: {
-                Label("В закладки с минутой...", systemImage: "bookmark")
+                Label("Сбросить статус", systemImage: "xmark.circle")
             }
         }
         if let (_, endEp) = file.episodeRange {
@@ -1247,7 +1583,7 @@ struct ContentView: View {
             Button {
                 vm.markEpisodesUpTo(torrent: torrent, targetEpisode: endEp)
             } label: {
-                Label("Отметить все до \(endEp) серии как Просмотрено", systemImage: "checkmark.circle.badge.plus")
+                Label("Просмотрено до серии \(endEp)", systemImage: "checkmark.circle.badge.plus")
             }
         }
         Divider()
@@ -1255,16 +1591,12 @@ struct ContentView: View {
             isSelectionMode = true
             selectedFileIds.insert(file.id)
         } label: {
-            Label("Выбрать для группового действия", systemImage: "checklist")
+            Label("Выбрать несколько", systemImage: "checklist")
         }
     }
 
     private func statusColor(_ st: WatchStatus) -> Color {
-        switch st {
-        case .watching: return .accentColor
-        case .completed: return .green
-        case .planned: return .orange
-        }
+        AppPalette.statusColor(st)
     }
 
     private func resetSelection() {

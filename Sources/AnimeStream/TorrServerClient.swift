@@ -71,8 +71,8 @@ final class TorrServerClient {
         return nil
     }
 
-    // настройка кэша в ram и встроенного поиска
-    func configureRamCache(cacheSizeMB: Int) async throws {
+    // настройка кэша в ram, лимита соединений и встроенного поиска
+    func configureRamCache(cacheSizeMB: Int, lightweightMode: Bool = false) async throws {
         let url = baseURL.appendingPathComponent("settings")
         var getReq = URLRequest(url: url)
         getReq.httpMethod = "POST"
@@ -88,8 +88,9 @@ final class TorrServerClient {
         sets["UseDisk"] = false
         sets["RemoveCacheOnDrop"] = true
         sets["EnableRutorSearch"] = true
-        sets["PreloadCache"] = 50
-        sets["ReaderReadAHead"] = 95
+        sets["PreloadCache"] = lightweightMode ? 35 : 50
+        sets["ReaderReadAHead"] = lightweightMode ? 80 : 95
+        sets["ConnectionsLimit"] = lightweightMode ? 12 : 25
 
         let payload: [String: Any] = ["action": "set", "sets": sets]
         var setReq = URLRequest(url: url)

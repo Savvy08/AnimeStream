@@ -12,20 +12,21 @@ struct SearchInlineView: View {
             VStack(spacing: 0) {
                 // шапка раздела поиска
                 HStack(spacing: 12) {
-                    if vm.selectedTorrent != nil {
-                        Button {
-                            vm.detailSection = .torrent
-                        } label: {
-                            Label("Назад", systemImage: "chevron.left")
-                        }
-                        .buttonStyle(.bordered)
+                    Button {
+                        vm.detailSection = vm.selectedTorrent != nil ? .torrent : .home
+                    } label: {
+                        Label("Назад", systemImage: "chevron.left")
                     }
+                    .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+
                     Text("Поиск и добавление")
                         .font(.title3)
                         .fontWeight(.semibold)
                     Spacer()
                 }
-                .padding(14)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
 
                 Divider()
 
@@ -54,9 +55,9 @@ struct SearchInlineView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(Color(nsColor: .controlBackgroundColor))
-                            .cornerRadius(8)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+                            .background(AppPalette.input)
+                            .cornerRadius(9)
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(AppPalette.border))
 
                             Button {
                                 Task { await vm.runSearch() }
@@ -70,15 +71,14 @@ struct SearchInlineView: View {
                                         .frame(minWidth: 68)
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
+                            .buttonStyle(AppButtonStyle(variant: .primary))
                             .disabled(vm.isSearching)
                         }
 
-                        // карточки аниме из shikimori
+                        // карточки аниме из выбранного каталога
                         if !vm.animeCards.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("Аниме (нажми на карточку для деталей и добавления в планы)")
+                                Text("Аниме (\(vm.appState.metadataProvider.title)) - нажми на карточку для деталей, онлайн-плеера или планов")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 ScrollView(.horizontal, showsIndicators: false) {
@@ -114,8 +114,8 @@ struct SearchInlineView: View {
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 36)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor).opacity(0.6)))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.14)))
+                                .background(RoundedRectangle(cornerRadius: 12).fill(AppPalette.surface))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppPalette.border))
                             } else {
                                 LazyVStack(spacing: 8) {
                                     ForEach(vm.searchResults) { res in
@@ -149,12 +149,11 @@ struct SearchInlineView: View {
                                             } label: {
                                                 Label("Добавить", systemImage: "plus")
                                             }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.small)
+                                            .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
                                         }
                                         .padding(12)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor).opacity(0.7)))
-                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.14)))
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(AppPalette.surface))
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppPalette.border))
                                     }
                                 }
                             }
@@ -168,14 +167,14 @@ struct SearchInlineView: View {
 
                             HStack(spacing: 8) {
                                 TextField("Вставь magnet:?xt=... или ссылку на .torrent", text: $vm.magnetInput)
-                                    .textFieldStyle(.roundedBorder)
+                                    .textFieldStyle(AppTextFieldStyle())
                                 Button("Добавить") {
                                     Task {
                                         await vm.addFromMagnet()
                                         vm.detailSection = .torrent
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
                                 .disabled(vm.magnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.isServerReady)
 
                                 Button {
@@ -183,7 +182,7 @@ struct SearchInlineView: View {
                                 } label: {
                                     Label("Выбрать .torrent", systemImage: "doc.badge.plus")
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
                                 .disabled(!vm.isServerReady)
                             }
                         }
@@ -308,9 +307,29 @@ struct SearchInlineView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    if let desc = card.descriptionText, !desc.isEmpty {
+                        ScrollView {
+                            Text(desc)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 96)
+                    }
+
                     Spacer()
 
                     HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                expandedCard = nil
+                            }
+                            vm.openOnlinePlayer(for: card)
+                        } label: {
+                            Label("Онлайн", systemImage: "play.tv")
+                        }
+                        .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
+
                         Button {
                             vm.searchQuery = card.displayTitle
                             withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
@@ -318,27 +337,40 @@ struct SearchInlineView: View {
                             }
                             Task { await vm.runSearch(fallbackEnglishQuery: card.name) }
                         } label: {
-                            Label("Искать раздачи", systemImage: "magnifyingglass")
-                                .frame(maxWidth: .infinity)
+                            Label("Раздачи", systemImage: "magnifyingglass")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
 
-                        let planned = vm.isPlanned(animeId: card.id)
-                        Button {
-                            vm.togglePlan(anime: card)
+                        let currentYummyStatus = vm.yummyStatus(animeId: card.yummyId ?? card.id)
+                        Menu {
+                            ForEach(WatchStatus.allCases) { st in
+                                Button {
+                                    vm.setYummyEntry(from: card, status: st)
+                                } label: {
+                                    Label(st.title, systemImage: st.systemImage)
+                                }
+                            }
+                            if currentYummyStatus != nil {
+                                Divider()
+                                Button("Убрать из списка", role: .destructive) {
+                                    vm.removeYummyEntry(animeId: card.yummyId ?? card.id)
+                                }
+                            }
                         } label: {
-                            Label(planned ? "В планах" : "В планы", systemImage: planned ? "bookmark.fill" : "bookmark")
+                            Label(currentYummyStatus?.title ?? "В список", systemImage: currentYummyStatus?.systemImage ?? "bookmark")
                         }
-                        .buttonStyle(.bordered)
+                        .menuStyle(.borderedButton)
+                        .fixedSize()
                     }
                 }
                 .frame(height: 270)
             }
             .padding(16)
-            .frame(width: 520)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .frame(width: 540)
+            .background(AppPalette.surface)
             .cornerRadius(14)
-            .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppPalette.border, lineWidth: 1))
+            .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
         }
     }
 }

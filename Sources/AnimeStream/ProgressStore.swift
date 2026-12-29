@@ -1,8 +1,10 @@
 import Foundation
 
-// хранение прогресса и настроек в json
+// хранение прогресса и настроек в json (асинхронная запись без фризов ui)
 final class ProgressStore {
     private let fileURL: URL
+    private let queue = DispatchQueue(label: "animestream.progress.store", qos: .utility)
+    private var pendingWorkItem: DispatchWorkItem?
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -20,10 +22,17 @@ final class ProgressStore {
     }
 
     func save(_ state: AppState) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(state) {
-            try? data.write(to: fileURL, options: .atomic)
+        let url = fileURL
+        queue.async { [weak self] in
+            self?.pendingWorkItem?.cancel()
+            let work = DispatchWorkItem {
+                let encoder = JSONEncoder()
+                if let data = try? encoder.encode(state) {
+                    try? data.write(to: url, options: .atomic)
+                }
+            }
+            self?.pendingWorkItem = work
+            self?.queue.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
     }
 }

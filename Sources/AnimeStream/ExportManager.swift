@@ -27,7 +27,8 @@ enum ExportManager {
         let sections: [(WatchStatus, String)] = [
             (.watching, "Смотрю"),
             (.completed, "Просмотрено"),
-            (.planned, "Планы")
+            (.planned, "Планы"),
+            (.onHold, "Отложено")
         ]
 
         for (status, header) in sections {

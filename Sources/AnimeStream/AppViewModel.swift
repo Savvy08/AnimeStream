@@ -13,7 +13,7 @@ final class AppViewModel: ObservableObject {
     @Published var selectedDetails: TorrentItem?
     @Published var activeTab: LibraryTab = .watching
     @Published var librarySearch: String = ""
-    @Published var detailSection: DetailSection = .torrent
+    @Published var detailSection: DetailSection = .home
 
     @Published var searchQuery: String = ""
     @Published var searchResults: [SearchResult] = []
@@ -28,6 +28,8 @@ final class AppViewModel: ObservableObject {
     @Published var cacheSizeText: String = "Подсчет..."
     @Published var isPollingMetadata: Bool = false
     @Published var metadataTimedOutHash: String?
+    @Published var isSyncingYummy: Bool = false
+    @Published var yummyAuthError: String?
 
     @Published var appState: AppState
 
@@ -45,7 +47,63 @@ final class AppViewModel: ObservableObject {
             self.selectedTorrentHash = first.hash
         }
         IconManager.apply(iconId: loaded.selectedIconId, persistToBundle: true)
+        AppPalette.animationsEnabled = !loaded.disableAnimations
+        applySystemAppearance(loaded.themeMode)
+        migratePlannedToYummyLibraryIfNeeded()
         sanitizeInvalidPositions()
+    }
+
+    var uiAnimation: Animation? {
+        appState.disableAnimations ? nil : .easeInOut(duration: 0.18)
+    }
+
+    func setDisableAnimations(_ disabled: Bool) {
+        appState.disableAnimations = disabled
+        AppPalette.animationsEnabled = !disabled
+        store.save(appState)
+    }
+
+    func setShowTimecodesButton(_ show: Bool) {
+        appState.showTimecodesButton = show
+        store.save(appState)
+    }
+
+    // синхронное переключение системной темы без рассинхрона и блюра
+    func applySystemAppearance(_ mode: AppThemeMode) {
+        switch mode {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        for window in NSApp.windows {
+            window.appearance = NSApp.appearance
+        }
+    }
+
+    // перенос старых планов в пространство yummyanime
+    private func migratePlannedToYummyLibraryIfNeeded() {
+        var changed = false
+        for plan in appState.plannedAnimes {
+            if !appState.yummyLibrary.contains(where: { $0.id == plan.id }) {
+                let entry = YummyLibraryEntry(
+                    id: plan.id,
+                    title: plan.title,
+                    originalTitle: plan.originalTitle,
+                    posterURL: plan.posterURL,
+                    score: plan.score.flatMap { Double($0) },
+                    year: plan.year,
+                    status: .planned
+                )
+                appState.yummyLibrary.append(entry)
+                changed = true
+            }
+        }
+        if changed {
+            store.save(appState)
+        }
     }
 
     // автоочистка битых позиций вне интервала серии для всех аниме
@@ -96,8 +154,23 @@ final class AppViewModel: ObservableObject {
 
     var visibleTabs: [LibraryTab] {
         appState.showAllTab
-            ? [.watching, .completed, .planned, .bookmarks, .all]
-            : [.watching, .completed, .planned, .bookmarks]
+            ? [.watching, .completed, .planned, .onHold, .all]
+            : [.watching, .completed, .planned, .onHold]
+    }
+
+    func setWorkspace(_ workspace: AppWorkspace) {
+        appState.activeWorkspace = workspace
+        store.save(appState)
+    }
+
+    func setCombineWorkspaces(_ combine: Bool) {
+        appState.combineWorkspaces = combine
+        store.save(appState)
+    }
+
+    func setSortOrder(_ order: LibrarySortOrder) {
+        appState.sortOrder = order
+        store.save(appState)
     }
 
     var selectedTorrent: TorrentItem? {
@@ -118,7 +191,7 @@ final class AppViewModel: ObservableObject {
                 self.isServerReady = true
                 self.serverStatus = "TorrServer \(version) (RAM \(appState.cacheSizeMB) МБ)"
                 AppLogger.shared.info("TorrServer готов: \(version), RAM=\(appState.cacheSizeMB)MB")
-                try? await client.configureRamCache(cacheSizeMB: appState.cacheSizeMB)
+                try? await client.configureRamCache(cacheSizeMB: appState.cacheSizeMB, lightweightMode: appState.lightweightMode)
                 await refreshTorrents(forceFetchSelected: false)
             } else {
                 self.serverStatus = "Сервер не запущен (офлайн-кэш)"
@@ -184,15 +257,52 @@ final class AppViewModel: ObservableObject {
         return URL(string: str)
     }
 
-    func fetchMissingPosters() async {
+    func fetchMissingPosters(forceRefresh: Bool = false) async {
+        let provider = appState.metadataProvider
         for item in torrents {
-            if appState.torrentPosters[item.hash] != nil { continue }
+            if !forceRefresh, appState.torrentPosters[item.hash] != nil { continue }
             let cleanQuery = cleanAnimeTitle(item.displayTitle)
             guard !cleanQuery.isEmpty else { continue }
-            let cards = await client.searchAnimeCards(query: cleanQuery)
+            let cards = await MetadataClient.shared.searchAnime(query: cleanQuery, provider: provider)
             if let poster = cards.first?.previewURL?.absoluteString ?? cards.first?.originalURL?.absoluteString {
                 appState.torrentPosters[item.hash] = poster
                 store.save(appState)
+            }
+        }
+    }
+
+    func setMetadataProvider(_ provider: MetadataProvider) {
+        appState.metadataProvider = provider
+        store.save(appState)
+        AppLogger.shared.info("Источник обложек и карточек: \(provider.title)")
+        Task {
+            await fetchMissingPosters(forceRefresh: false)
+        }
+    }
+
+    func refreshAllPosters() async {
+        await fetchMissingPosters(forceRefresh: true)
+        AppLogger.shared.info("Обложки библиотеки обновлены через \(appState.metadataProvider.title)")
+    }
+
+    // открытие встроенного онлайн-плеера yummyanime по карточке или названию
+    func openOnlinePlayer(for card: ShikimoriAnime) {
+        if let yid = card.yummyId {
+            detailSection = .online(animeId: yid, title: card.displayTitle, posterURL: card.originalURL)
+            return
+        }
+        openOnlinePlayer(forTitle: card.displayTitle, posterURL: card.originalURL)
+    }
+
+    func openOnlinePlayer(forTitle rawTitle: String, posterURL: URL? = nil) {
+        let clean = cleanAnimeTitle(rawTitle)
+        let query = clean.isEmpty ? rawTitle : clean
+        errorMessage = nil
+        Task {
+            if let found = await MetadataClient.shared.findYummyAnimeId(for: query) {
+                detailSection = .online(animeId: found.id, title: found.title, posterURL: posterURL ?? found.posterURL)
+            } else {
+                errorMessage = "Не удалось найти «\(query)» на YummyAnime для онлайн-просмотра"
             }
         }
     }
@@ -266,7 +376,7 @@ final class AppViewModel: ObservableObject {
         store.save(appState)
     }
 
-    // серии данного тайтла, имеющие указанный статус (для папок во вкладках сайдбара)
+    // серии данного тайтла, реально отмеченные указанным статусом (из episodeStatuses и fileStatuses)
     func episodesWithStatus(_ target: WatchStatus, for hash: String) -> [Int] {
         guard let prog = appState.progress[hash] else { return [] }
         var eps = Set<Int>()
@@ -275,6 +385,19 @@ final class AppViewModel: ObservableObject {
         }
         if target == .completed {
             eps.formUnion(prog.watchedEpisodes)
+        }
+        if let torrent = torrents.first(where: { $0.hash == hash }) {
+            for file in torrent.videoFiles {
+                let fStatus = prog.fileStatuses[file.id]
+                let isMatch = (fStatus == target) || (target == .completed && fStatus == nil && prog.watchedFileIds.contains(file.id))
+                if isMatch {
+                    if file.isMultiEpisodePack {
+                        eps.formUnion(file.individualEpisodes)
+                    } else if let (a, _) = file.episodeRange {
+                        eps.insert(a)
+                    }
+                }
+            }
         }
         return eps.sorted()
     }
@@ -421,7 +544,8 @@ final class AppViewModel: ObservableObject {
         let baseQ = simplifiedQuery(q)
         let searchTerms = (baseQ != q && baseQ.count >= 4) ? [q, baseQ] : [q]
 
-        async let cardsTask = client.searchAnimeCards(query: q)
+        let provider = appState.metadataProvider
+        async let cardsTask = MetadataClient.shared.searchAnime(query: q, provider: provider)
 
         var collected: [SearchResult] = []
         for term in searchTerms {
@@ -627,7 +751,7 @@ final class AppViewModel: ObservableObject {
 
     func filteredTorrents(for tab: LibraryTab) -> [TorrentItem] {
         let q = librarySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return torrents.filter { item in
+        let filtered = torrents.filter { item in
             let matchesTab: Bool = {
                 switch tab {
                 case .all:
@@ -638,56 +762,275 @@ final class AppViewModel: ObservableObject {
                     return status(for: item.hash) == .completed || !episodesWithStatus(.completed, for: item.hash).isEmpty || !(appState.progress[item.hash]?.watchedFileIds.isEmpty ?? true)
                 case .planned:
                     return status(for: item.hash) == .planned || !episodesWithStatus(.planned, for: item.hash).isEmpty
-                case .bookmarks:
-                    return false
+                case .onHold:
+                    return status(for: item.hash) == .onHold || !episodesWithStatus(.onHold, for: item.hash).isEmpty
                 }
             }()
             let matchesQuery = q.isEmpty || item.displayTitle.lowercased().contains(q)
             return matchesTab && matchesQuery
         }
+
+        switch appState.sortOrder {
+        case .updatedAt:
+            return filtered.sorted { a, b in
+                let da = appState.progress[a.hash]?.updatedAt ?? Date(timeIntervalSince1970: TimeInterval(a.timestamp ?? 0))
+                let db = appState.progress[b.hash]?.updatedAt ?? Date(timeIntervalSince1970: TimeInterval(b.timestamp ?? 0))
+                return da > db
+            }
+        case .title:
+            return filtered.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
+        case .rating:
+            return filtered.sorted { ($0.connectedSeeders ?? 0) > ($1.connectedSeeders ?? 0) }
+        case .progress:
+            return filtered.sorted { torrentProgressRatio($0) > torrentProgressRatio($1) }
+        }
+    }
+
+    private func torrentProgressRatio(_ item: TorrentItem) -> Double {
+        let total = item.videoFiles.count
+        guard total > 0 else { return 0 }
+        let watched = appState.progress[item.hash]?.watchedFileIds.count ?? 0
+        return Double(watched) / Double(total)
+    }
+
+    func filteredYummyEntries(for tab: LibraryTab) -> [YummyLibraryEntry] {
+        let q = librarySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = appState.yummyLibrary.filter { entry in
+            let matchesTab: Bool = {
+                switch tab {
+                case .all: return true
+                case .watching: return entry.status == .watching
+                case .completed: return entry.status == .completed
+                case .planned: return entry.status == .planned
+                case .onHold: return entry.status == .onHold
+                }
+            }()
+            let matchesQuery = q.isEmpty
+                || entry.title.lowercased().contains(q)
+                || entry.originalTitle.lowercased().contains(q)
+            return matchesTab && matchesQuery
+        }
+
+        switch appState.sortOrder {
+        case .updatedAt:
+            return filtered.sorted { $0.updatedAt > $1.updatedAt }
+        case .title:
+            return filtered.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .rating:
+            return filtered.sorted { ($0.score ?? 0) > ($1.score ?? 0) }
+        case .progress:
+            return filtered.sorted { a, b in
+                let ra = (a.totalEpisodes ?? 0) > 0 ? Double(a.watchedEpisodes) / Double(a.totalEpisodes!) : Double(a.watchedEpisodes)
+                let rb = (b.totalEpisodes ?? 0) > 0 ? Double(b.watchedEpisodes) / Double(b.totalEpisodes!) : Double(b.watchedEpisodes)
+                return ra > rb
+            }
+        }
     }
 
     func countForTab(_ tab: LibraryTab) -> Int {
-        switch tab {
-        case .all:
-            return torrents.count + appState.plannedAnimes.count
-        case .watching:
-            return torrents.filter { status(for: $0.hash) == .watching || !episodesWithStatus(.watching, for: $0.hash).isEmpty }.count
-        case .completed:
-            return torrents.filter { status(for: $0.hash) == .completed || !episodesWithStatus(.completed, for: $0.hash).isEmpty || !(appState.progress[itemHash($0)]?.watchedFileIds.isEmpty ?? true) }.count
-        case .planned:
-            return torrents.filter { status(for: $0.hash) == .planned || !episodesWithStatus(.planned, for: $0.hash).isEmpty }.count + appState.plannedAnimes.count
-        case .bookmarks:
-            return appState.bookmarks.count
+        let includeTorrents = appState.combineWorkspaces || appState.activeWorkspace == .torrents
+        let includeYummy = appState.combineWorkspaces || appState.activeWorkspace == .yummyanime
+
+        var total = 0
+        if includeTorrents {
+            switch tab {
+            case .all:
+                total += torrents.count
+            case .watching:
+                total += torrents.filter { status(for: $0.hash) == .watching || !episodesWithStatus(.watching, for: $0.hash).isEmpty }.count
+            case .completed:
+                total += torrents.filter { status(for: $0.hash) == .completed || !episodesWithStatus(.completed, for: $0.hash).isEmpty || !(appState.progress[itemHash($0)]?.watchedFileIds.isEmpty ?? true) }.count
+            case .planned:
+                total += torrents.filter { status(for: $0.hash) == .planned || !episodesWithStatus(.planned, for: $0.hash).isEmpty }.count
+            case .onHold:
+                total += torrents.filter { status(for: $0.hash) == .onHold || !episodesWithStatus(.onHold, for: $0.hash).isEmpty }.count
+            }
         }
+        if includeYummy {
+            switch tab {
+            case .all:
+                total += appState.yummyLibrary.count
+            case .watching:
+                total += appState.yummyLibrary.filter { $0.status == .watching }.count
+            case .completed:
+                total += appState.yummyLibrary.filter { $0.status == .completed }.count
+            case .planned:
+                total += appState.yummyLibrary.filter { $0.status == .planned }.count
+            case .onHold:
+                total += appState.yummyLibrary.filter { $0.status == .onHold }.count
+            }
+        }
+        return total
     }
 
     private func itemHash(_ item: TorrentItem) -> String { item.hash }
 
+    func yummyStatus(animeId: Int) -> WatchStatus? {
+        appState.yummyLibrary.first(where: { $0.id == animeId })?.status
+    }
+
+    func setYummyEntry(from card: ShikimoriAnime, status: WatchStatus) {
+        let entryId = card.yummyId ?? card.id
+        if let idx = appState.yummyLibrary.firstIndex(where: { $0.id == entryId }) {
+            appState.yummyLibrary[idx].status = status
+            appState.yummyLibrary[idx].updatedAt = Date()
+        } else {
+            let entry = YummyLibraryEntry(
+                id: entryId,
+                title: card.displayTitle,
+                originalTitle: card.name,
+                posterURL: card.previewURL?.absoluteString ?? card.originalURL?.absoluteString,
+                score: card.score.flatMap { Double($0) },
+                year: card.yearText,
+                status: status,
+                watchedEpisodes: 0,
+                totalEpisodes: card.episodes,
+                updatedAt: Date()
+            )
+            appState.yummyLibrary.insert(entry, at: 0)
+        }
+        store.save(appState)
+        if appState.yummyProfile.mode == .token, let token = appState.yummyProfile.accessToken, !token.isEmpty {
+            Task { await MetadataClient.shared.pushYummyStatus(animeId: entryId, status: status, token: token) }
+        }
+    }
+
+    func setYummyStatus(_ status: WatchStatus, animeId: Int) {
+        if let idx = appState.yummyLibrary.firstIndex(where: { $0.id == animeId }) {
+            appState.yummyLibrary[idx].status = status
+            appState.yummyLibrary[idx].updatedAt = Date()
+            store.save(appState)
+            if appState.yummyProfile.mode == .token, let token = appState.yummyProfile.accessToken, !token.isEmpty {
+                Task { await MetadataClient.shared.pushYummyStatus(animeId: animeId, status: status, token: token) }
+            }
+        }
+    }
+
+    // подключение публичного профиля yummyanime без пароля (по нику или id)
+    func connectYummyPublic(identifier: String) async {
+        isSyncingYummy = true
+        yummyAuthError = nil
+        do {
+            let info = try await MetadataClient.shared.fetchYummyPublicProfile(identifier: identifier)
+            appState.yummyProfile = YummyProfile(
+                mode: .publicProfile,
+                userId: info.id,
+                nickname: info.nickname,
+                avatarURL: info.avatarURL,
+                accessToken: nil,
+                lastSyncAt: nil
+            )
+            store.save(appState)
+            AppLogger.shared.info("Подключен публичный профиль YummyAnime: \(info.nickname) (id=\(info.id))")
+            await syncYummyLists()
+        } catch {
+            yummyAuthError = error.localizedDescription
+            AppLogger.shared.warn("Ошибка подключения YummyAnime: \(error.localizedDescription)")
+        }
+        isSyncingYummy = false
+    }
+
+    // подключение аккаунта yummyanime по токену (двусторонняя синхронизация)
+    func connectYummyToken(_ rawToken: String) async {
+        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            yummyAuthError = "Вставь токен доступа"
+            return
+        }
+        isSyncingYummy = true
+        yummyAuthError = nil
+        do {
+            let info = try await MetadataClient.shared.fetchYummyMyProfile(token: token)
+            appState.yummyProfile = YummyProfile(
+                mode: .token,
+                userId: info.id,
+                nickname: info.nickname,
+                avatarURL: info.avatarURL,
+                accessToken: token,
+                lastSyncAt: nil
+            )
+            store.save(appState)
+            AppLogger.shared.info("Выполнен вход по токену YummyAnime: \(info.nickname) (id=\(info.id))")
+            await syncYummyLists()
+        } catch {
+            yummyAuthError = error.localizedDescription
+            AppLogger.shared.warn("Ошибка входа по токену YummyAnime: \(error.localizedDescription)")
+        }
+        isSyncingYummy = false
+    }
+
+    // вход в аккаунт yummyanime по логину и паролю
+    func connectYummyLogin(login: String, password: String) async {
+        let cleanLogin = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanLogin.isEmpty, !password.isEmpty else {
+            yummyAuthError = "Введи логин и пароль"
+            return
+        }
+        isSyncingYummy = true
+        yummyAuthError = nil
+        do {
+            let token = try await MetadataClient.shared.loginYummy(login: cleanLogin, password: password)
+            await connectYummyToken(token)
+        } catch {
+            yummyAuthError = error.localizedDescription
+            AppLogger.shared.warn("Ошибка входа YummyAnime: \(error.localizedDescription)")
+            isSyncingYummy = false
+        }
+    }
+
+    // синхронизация списков из профиля yummyanime в пространство yummyanime
+    func syncYummyLists() async {
+        guard appState.yummyProfile.isConnected else { return }
+        isSyncingYummy = true
+        yummyAuthError = nil
+        do {
+            let remote = try await MetadataClient.shared.fetchYummyLists(
+                userId: appState.yummyProfile.userId,
+                token: appState.yummyProfile.accessToken
+            )
+            var byId = Dictionary(uniqueKeysWithValues: appState.yummyLibrary.map { ($0.id, $0) })
+            for item in remote {
+                byId[item.id] = item
+            }
+            appState.yummyLibrary = Array(byId.values).sorted { $0.updatedAt > $1.updatedAt }
+            appState.yummyProfile.lastSyncAt = Date()
+            store.save(appState)
+            AppLogger.shared.info("Синхронизация YummyAnime: загружено \(remote.count) тайтлов")
+        } catch {
+            yummyAuthError = error.localizedDescription
+            AppLogger.shared.warn("Ошибка синхронизации YummyAnime: \(error.localizedDescription)")
+        }
+        isSyncingYummy = false
+    }
+
+    func disconnectYummyProfile() {
+        appState.yummyProfile = YummyProfile()
+        yummyAuthError = nil
+        store.save(appState)
+        AppLogger.shared.info("Профиль YummyAnime отключен")
+    }
+
+    func removeYummyEntry(animeId: Int) {
+        appState.yummyLibrary.removeAll { $0.id == animeId }
+        appState.plannedAnimes.removeAll { $0.id == animeId }
+        store.save(appState)
+    }
+
     func isPlanned(animeId: Int) -> Bool {
-        appState.plannedAnimes.contains { $0.id == animeId }
+        yummyStatus(animeId: animeId) == .planned || appState.plannedAnimes.contains { $0.id == animeId }
     }
 
     func togglePlan(anime: ShikimoriAnime) {
-        if let idx = appState.plannedAnimes.firstIndex(where: { $0.id == anime.id }) {
-            appState.plannedAnimes.remove(at: idx)
+        let entryId = anime.yummyId ?? anime.id
+        if yummyStatus(animeId: entryId) == .planned {
+            removeYummyEntry(animeId: entryId)
         } else {
-            let planned = PlannedAnime(
-                id: anime.id,
-                title: anime.displayTitle,
-                originalTitle: anime.name,
-                posterURL: anime.previewURL?.absoluteString,
-                score: anime.score,
-                year: anime.yearText
-            )
-            appState.plannedAnimes.insert(planned, at: 0)
+            setYummyEntry(from: anime, status: .planned)
         }
-        store.save(appState)
     }
 
     func removePlan(id: Int) {
-        appState.plannedAnimes.removeAll { $0.id == id }
-        store.save(appState)
+        removeYummyEntry(animeId: id)
     }
 
     func durationKey(hash: String, fileId: Int) -> String {
@@ -762,7 +1105,12 @@ final class AppViewModel: ObservableObject {
         Task {
             await client.preload(hash: torrentHash, fileId: file.id)
             do {
-                let socketPath = try IINALauncher.open(streamURL: url, title: mediaTitle, startSeconds: targetStart)
+                let socketPath = try IINALauncher.open(
+                    streamURL: url,
+                    title: mediaTitle,
+                    startSeconds: targetStart,
+                    lightweightMode: appState.lightweightMode
+                )
                 // статус «Смотрю» поставим только после реального старта воспроизведения в iina
                 startMpvMonitor(
                     socketPath: socketPath,
@@ -1033,6 +1381,7 @@ final class AppViewModel: ObservableObject {
     func setThemeMode(_ mode: AppThemeMode) {
         appState.themeMode = mode
         store.save(appState)
+        applySystemAppearance(mode)
     }
 
     func setShowAllTab(_ show: Bool) {
@@ -1048,8 +1397,19 @@ final class AppViewModel: ObservableObject {
         appState.cacheSizeMB = cacheSizeMB
         store.save(appState)
         if isServerReady {
-            try? await client.configureRamCache(cacheSizeMB: cacheSizeMB)
+            try? await client.configureRamCache(cacheSizeMB: cacheSizeMB, lightweightMode: appState.lightweightMode)
             serverStatus = "TorrServer \(serverVersion ?? "") (RAM \(cacheSizeMB) МБ)"
+        }
+    }
+
+    func setLightweightMode(_ enabled: Bool) {
+        appState.lightweightMode = enabled
+        store.save(appState)
+        AppLogger.shared.info("Легкий режим: \(enabled ? "включен" : "выключен")")
+        if isServerReady {
+            Task {
+                try? await client.configureRamCache(cacheSizeMB: appState.cacheSizeMB, lightweightMode: enabled)
+            }
         }
     }
 

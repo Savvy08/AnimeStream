@@ -11,7 +11,7 @@ enum IINALauncher {
     }
 
     @discardableResult
-    static func open(streamURL: URL, title: String? = nil, startSeconds: Int? = nil) throws -> String {
+    static func open(streamURL: URL, title: String? = nil, startSeconds: Int? = nil, lightweightMode: Bool = false) throws -> String {
         let socketPath = "/tmp/animestream-mpv-\(UUID().uuidString.prefix(8)).sock"
         try? FileManager.default.removeItem(atPath: socketPath)
 
@@ -25,11 +25,22 @@ enum IINALauncher {
                 "--mpv-network-timeout=90",
                 "--mpv-stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
                 "--mpv-cache=yes",
-                "--mpv-demuxer-readahead-secs=30",
-                "--mpv-demuxer-max-bytes=150MiB",
-                "--mpv-demuxer-max-back-bytes=50MiB",
+                "--mpv-demuxer-readahead-secs=\(lightweightMode ? 20 : 30)",
+                "--mpv-demuxer-max-bytes=\(lightweightMode ? "80MiB" : "150MiB")",
+                "--mpv-demuxer-max-back-bytes=\(lightweightMode ? "25MiB" : "50MiB")",
                 "--mpv-input-ipc-server=\(socketPath)"
             ]
+            if lightweightMode {
+                args.append(contentsOf: [
+                    "--mpv-hwdec=videotoolbox",
+                    "--mpv-scale=bilinear",
+                    "--mpv-cscale=bilinear",
+                    "--mpv-dscale=bilinear",
+                    "--mpv-deband=no",
+                    "--mpv-hdr-compute-peak=no",
+                    "--mpv-tone-mapping=clip"
+                ])
+            }
             if let startSeconds, startSeconds > 0 {
                 args.append("--mpv-start=\(startSeconds)")
             }
@@ -41,7 +52,7 @@ enum IINALauncher {
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
-            AppLogger.shared.info("IINA запуск: \(streamURL.absoluteString) start=\(startSeconds ?? 0)s sock=\(socketPath)")
+            AppLogger.shared.info("IINA запуск: \(streamURL.absoluteString) start=\(startSeconds ?? 0)s light=\(lightweightMode) sock=\(socketPath)")
             try proc.run()
             return socketPath
         }

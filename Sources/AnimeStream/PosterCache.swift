@@ -1,9 +1,10 @@
 import AppKit
 import CryptoKit
+import ImageIO
 import SwiftUI
 
-// локальный кэш постеров на диске и в памяти (работает без vpn и в офлайне)
-final class PosterCache {
+// быстрый локальный кэш постеров с даунсемплингом на фоновом потоке (60 fps скролл)
+final class PosterCache: @unchecked Sendable {
     static let shared = PosterCache()
 
     private let memCache = NSCache<NSString, NSImage>()
@@ -15,6 +16,9 @@ final class PosterCache {
         self.dirURL = appSupport.appendingPathComponent("AnimeStream/posters", isDirectory: true)
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
 
+        memCache.countLimit = 220
+        memCache.totalCostLimit = 64 * 1024 * 1024
+
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 15
@@ -22,7 +26,11 @@ final class PosterCache {
     }
 
     func normalizedURL(_ url: URL) -> URL {
-        let str = url.absoluteString
+        var str = url.absoluteString
+        if str.hasPrefix("//") {
+            str = "https:\(str)"
+        }
+        str = str
             .replacingOccurrences(of: "https://shikimori.one/", with: "https://shikimori.io/")
             .replacingOccurrences(of: "http://shikimori.one/", with: "https://shikimori.io/")
         return URL(string: str) ?? url
@@ -35,40 +43,71 @@ final class PosterCache {
         return dirURL.appendingPathComponent("\(name).img")
     }
 
-    func cachedImage(for url: URL) -> NSImage? {
-        let key = normalizedURL(url).absoluteString as NSString
-        if let img = memCache.object(forKey: key) {
-            return img
-        }
-        let path = fileURL(for: url)
-        if let data = try? Data(contentsOf: path), let img = NSImage(data: data) {
-            memCache.setObject(img, forKey: key)
-            return img
-        }
-        return nil
+    // мгновенная проверка только в оперативной памяти (с учетом размера миниатюры)
+    func memoryImage(for url: URL, maxPixelSize: Int = 300) -> NSImage? {
+        let key = "\(normalizedURL(url).absoluteString)#\(maxPixelSize)" as NSString
+        return memCache.object(forKey: key)
     }
 
-    func loadImage(for url: URL) async -> NSImage? {
-        if let cached = cachedImage(for: url) {
+    // фоновая загрузка с диска или сети + даунсемплинг под реальный размер карточки
+    @MainActor
+    func loadThumbnail(for url: URL, maxPixelSize: Int = 300) async -> NSImage? {
+        if let cached = memoryImage(for: url, maxPixelSize: maxPixelSize) {
             return cached
         }
         let norm = normalizedURL(url)
-        var req = URLRequest(url: norm)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.setValue("image/webp,image/png,image/jpeg,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let img = NSImage(data: data) else {
+        let path = fileURL(for: norm)
+
+        let rawData: Data? = await Task.detached(priority: .userInitiated) { [session] () -> Data? in
+            if let diskData = try? Data(contentsOf: path), !diskData.isEmpty {
+                return diskData
+            }
+            var req = URLRequest(url: norm)
+            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            req.setValue("image/jpeg,image/png,image/webp,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            if norm.host?.contains("yani.tv") == true {
+                req.setValue("https://yummyani.me/", forHTTPHeaderField: "Referer")
+            }
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
                 return nil
             }
-            let path = fileURL(for: norm)
             try? data.write(to: path, options: .atomic)
-            memCache.setObject(img, forKey: norm.absoluteString as NSString)
-            return img
-        } catch {
+            return data
+        }.value
+
+        guard let rawData else { return nil }
+
+        let cgThumb: CGImage? = await Task.detached(priority: .userInitiated) {
+            Self.downsampleCG(data: rawData, maxPixelSize: maxPixelSize)
+        }.value
+
+        let decoded: NSImage?
+        if let cgThumb {
+            decoded = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
+        } else {
+            decoded = NSImage(data: rawData)
+        }
+        guard let decoded else { return nil }
+        let key = "\(norm.absoluteString)#\(maxPixelSize)" as NSString
+        let cost = Int(decoded.size.width * decoded.size.height * 4)
+        memCache.setObject(decoded, forKey: key, cost: cost)
+        return decoded
+    }
+
+    private static func downsampleCG(data: Data, maxPixelSize: Int) -> CGImage? {
+        let cfData = data as CFData
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(cfData, sourceOptions as CFDictionary) else {
             return nil
         }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 
     func diskCacheSizeBytes() -> Int64 {
@@ -94,23 +133,24 @@ final class PosterCache {
     }
 }
 
-// swiftui-компонент постера с локальным кэшированием
+// swiftui-компонент постера с асинхронной загрузкой без лагов скролла
 struct CachedPosterView: View {
     let url: URL?
+    var pixelSize: Int = 300
     @State private var image: NSImage?
 
     var body: some View {
         Group {
-            if let img = image ?? url.flatMap({ PosterCache.shared.cachedImage(for: $0) }) {
+            if let img = image ?? url.flatMap({ PosterCache.shared.memoryImage(for: $0, maxPixelSize: pixelSize) }) {
                 Image(nsImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {
                 ZStack {
-                    Color.secondary.opacity(0.14)
+                    Color.primary.opacity(0.06)
                     Image(systemName: "film")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondary.opacity(0.6))
                 }
             }
         }
@@ -119,11 +159,11 @@ struct CachedPosterView: View {
                 image = nil
                 return
             }
-            if let cached = PosterCache.shared.cachedImage(for: url) {
+            if let cached = PosterCache.shared.memoryImage(for: url, maxPixelSize: pixelSize) {
                 image = cached
                 return
             }
-            image = await PosterCache.shared.loadImage(for: url)
+            image = await PosterCache.shared.loadThumbnail(for: url, maxPixelSize: pixelSize)
         }
     }
 }

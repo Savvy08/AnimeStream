@@ -1,5 +1,113 @@
 import Foundation
 
+// пространство в боковой панели (как в arc)
+enum AppWorkspace: String, Codable, CaseIterable, Identifiable {
+    case yummyanime
+    case torrents
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .yummyanime: return "YummyAnime"
+        case .torrents: return "Торренты"
+        }
+    }
+}
+
+// порядок сортировки списков в библиотеке
+enum LibrarySortOrder: String, Codable, CaseIterable, Identifiable {
+    case updatedAt
+    case title
+    case rating
+    case progress
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .updatedAt: return "По обновлению"
+        case .title: return "По названию"
+        case .rating: return "По рейтингу"
+        case .progress: return "По прогрессу"
+        }
+    }
+}
+
+// режим подключения профиля yummyanime
+enum YummyAuthMode: String, Codable, Equatable {
+    case none
+    case publicProfile
+    case token
+}
+
+// сохраненный профиль yummyanime
+struct YummyProfile: Codable, Equatable {
+    var mode: YummyAuthMode = .none
+    var userId: Int? = nil
+    var nickname: String = ""
+    var avatarURL: String? = nil
+    var accessToken: String? = nil
+    var lastSyncAt: Date? = nil
+
+    var isConnected: Bool {
+        mode != .none && (!nickname.isEmpty || userId != nil)
+    }
+}
+
+// запись тайтла в пространстве yummyanime
+struct YummyLibraryEntry: Codable, Identifiable, Hashable {
+    let id: Int
+    var title: String
+    var originalTitle: String
+    var posterURL: String?
+    var score: Double?
+    var year: String?
+    var status: WatchStatus
+    var watchedEpisodes: Int = 0
+    var totalEpisodes: Int? = nil
+    var updatedAt: Date = Date()
+}
+
+// источник обложек и карточек аниме
+enum MetadataProvider: String, Codable, CaseIterable, Identifiable {
+    case yummyanime
+    case aniliberty
+    case shikimori
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .yummyanime: return "YummyAnime"
+        case .aniliberty: return "AniLiberty"
+        case .shikimori: return "Shikimori"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .yummyanime: return "Каталог обложек, поиск и онлайн-плеер"
+        case .aniliberty: return "Каталог и обложки релизов AniLibria"
+        case .shikimori: return "Запасной каталог обложек"
+        }
+    }
+}
+
+// видеоплеер серии из yummyanime
+struct YummyVideoItem: Identifiable, Hashable {
+    let id: Int
+    let player: String
+    let dubbing: String
+    let episodeNumber: String
+    let iframeURL: String
+    let duration: Int?
+
+    var episodeSortKey: Double {
+        Double(episodeNumber.replacingOccurrences(of: ",", with: ".")) ?? 99999
+    }
+}
+
 // тема оформления приложения
 enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
     case system
@@ -45,11 +153,12 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-// статус просмотра как в watchmark
+// статус просмотра
 enum WatchStatus: String, Codable, CaseIterable, Identifiable {
     case watching
     case completed
     case planned
+    case onHold
 
     var id: String { rawValue }
 
@@ -58,6 +167,7 @@ enum WatchStatus: String, Codable, CaseIterable, Identifiable {
         case .watching: return "Смотрю"
         case .completed: return "Просмотрено"
         case .planned: return "Планы"
+        case .onHold: return "Отложено"
         }
     }
 
@@ -66,6 +176,7 @@ enum WatchStatus: String, Codable, CaseIterable, Identifiable {
         case .watching: return "play.circle"
         case .completed: return "checkmark.circle"
         case .planned: return "bookmark"
+        case .onHold: return "pause.circle"
         }
     }
 }
@@ -75,7 +186,7 @@ enum LibraryTab: String, CaseIterable, Identifiable {
     case watching
     case completed
     case planned
-    case bookmarks
+    case onHold
     case all
 
     var id: String { rawValue }
@@ -85,7 +196,7 @@ enum LibraryTab: String, CaseIterable, Identifiable {
         case .watching: return "Смотрю"
         case .completed: return "Просмотрено"
         case .planned: return "Планы"
-        case .bookmarks: return "Закладки"
+        case .onHold: return "Отложено"
         case .all: return "Все"
         }
     }
@@ -362,9 +473,11 @@ struct TorrentProgress: Codable, Hashable {
 
 // режимы правой панели (вместо отдельных модальных окон)
 enum DetailSection: Equatable {
+    case home
     case torrent
     case search
     case settings
+    case online(animeId: Int, title: String, posterURL: URL?)
 }
 
 // сохраненная закладка на конкретную серию и время
@@ -391,6 +504,15 @@ struct AppState: Codable {
     var selectedIconId: String = IconManager.defaultIconId
     var themeMode: AppThemeMode = .system
     var showAllTab: Bool = false
+    var metadataProvider: MetadataProvider = .yummyanime
+    var lightweightMode: Bool = false
+    var activeWorkspace: AppWorkspace = .torrents
+    var combineWorkspaces: Bool = false
+    var sortOrder: LibrarySortOrder = .updatedAt
+    var yummyLibrary: [YummyLibraryEntry] = []
+    var yummyProfile: YummyProfile = YummyProfile()
+    var disableAnimations: Bool = false
+    var showTimecodesButton: Bool = false
 
     init() {}
 
@@ -407,10 +529,19 @@ struct AppState: Codable {
         self.selectedIconId = (try? c.decode(String.self, forKey: .selectedIconId)) ?? IconManager.defaultIconId
         self.themeMode = (try? c.decode(AppThemeMode.self, forKey: .themeMode)) ?? .system
         self.showAllTab = (try? c.decode(Bool.self, forKey: .showAllTab)) ?? false
+        self.metadataProvider = (try? c.decode(MetadataProvider.self, forKey: .metadataProvider)) ?? .yummyanime
+        self.lightweightMode = (try? c.decode(Bool.self, forKey: .lightweightMode)) ?? false
+        self.activeWorkspace = (try? c.decode(AppWorkspace.self, forKey: .activeWorkspace)) ?? .torrents
+        self.combineWorkspaces = (try? c.decode(Bool.self, forKey: .combineWorkspaces)) ?? false
+        self.sortOrder = (try? c.decode(LibrarySortOrder.self, forKey: .sortOrder)) ?? .updatedAt
+        self.yummyLibrary = (try? c.decode([YummyLibraryEntry].self, forKey: .yummyLibrary)) ?? []
+        self.yummyProfile = (try? c.decode(YummyProfile.self, forKey: .yummyProfile)) ?? YummyProfile()
+        self.disableAnimations = (try? c.decode(Bool.self, forKey: .disableAnimations)) ?? false
+        self.showTimecodesButton = (try? c.decode(Bool.self, forKey: .showTimecodesButton)) ?? false
     }
 }
 
-// карточка аниме из shikimori
+// карточка аниме (единая модель для yummyanime, aniliberty и shikimori)
 struct ShikimoriImage: Codable, Hashable {
     let original: String?
     let preview: String?
@@ -427,6 +558,9 @@ struct ShikimoriAnime: Codable, Identifiable, Hashable {
     let episodes: Int?
     let episodesAired: Int?
     let airedOn: String?
+    var yummyId: Int? = nil
+    var descriptionText: String? = nil
+    var sourceProvider: MetadataProvider? = nil
 
     var displayTitle: String {
         if let ru = russian, !ru.isEmpty { return ru }
@@ -435,12 +569,22 @@ struct ShikimoriAnime: Codable, Identifiable, Hashable {
 
     var previewURL: URL? {
         guard let path = image?.preview ?? image?.original else { return nil }
-        return URL(string: path.hasPrefix("http") ? path : "https://shikimori.io\(path)")
+        return Self.resolveURL(path)
     }
 
     var originalURL: URL? {
         guard let path = image?.original ?? image?.preview else { return nil }
-        return URL(string: path.hasPrefix("http") ? path : "https://shikimori.io\(path)")
+        return Self.resolveURL(path)
+    }
+
+    private static func resolveURL(_ raw: String) -> URL? {
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
+            return URL(string: raw)
+        }
+        if raw.hasPrefix("//") {
+            return URL(string: "https:\(raw)")
+        }
+        return URL(string: "https://shikimori.io\(raw)")
     }
 
     var yearText: String {
