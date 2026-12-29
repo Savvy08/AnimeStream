@@ -15,7 +15,6 @@ struct AnimeStreamApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(vm: vm)
-                .toolbar(.hidden, for: .windowToolbar)
                 .task {
                     configureWindows()
                     await vm.startServer()
@@ -34,12 +33,12 @@ struct AnimeStreamApp: App {
         .defaultSize(width: 1020, height: 660)
     }
 
-    // убираем системную серую полосу titlebar/toolbar в обычном и полноэкранном режиме
+    // прозрачный titlebar без серой полосы в fullscreen, но со светофорами на месте
     private func configureWindows() {
         for window in NSApp.windows {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.toolbar?.isVisible = false
+            window.styleMask.insert(.fullSizeContentView)
             window.backgroundColor = NSColor(AppPalette.canvas)
         }
     }
