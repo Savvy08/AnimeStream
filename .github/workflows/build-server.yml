@@ -119,13 +119,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.1.0"
+          TAG="v1.2.0"
           FILES=(release-assets/*)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" --clobber
           else
             gh release create "$TAG" "${FILES[@]}" \
               --target "$GITHUB_SHA" \
-              --title "AnimeStream v1.1.0" \
-              --notes "Standalone-сборки веб-клиента (macOS arm64, Linux x64, Windows x64) с готовым фронтендом dist/."
+              --title "AnimeStream v1.2.0" \
+              --notes "AnimeStream v1.2.0: встроенный TorrServer на Android (arm64-v8a), постоянный ключ подписи и автообновление из GitHub Releases во всех клиентах."
           fi

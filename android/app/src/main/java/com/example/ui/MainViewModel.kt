@@ -7,8 +7,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
+import com.example.AnimeStreamApplication
+import com.example.BuildConfig
 import com.example.core.AppIconManager
 import com.example.core.AppLogger
+import com.example.core.AppUpdater
+import com.example.core.TorrServerService
+import com.example.core.UpdateInfo
+import com.example.core.UpdateInstallResult
+import kotlinx.coroutines.delay
 import com.example.data.local.BackupManager
 import com.example.data.model.AnimeCard
 import com.example.data.model.AppSettings
@@ -70,6 +77,15 @@ data class SearchUiState(
     val error: String? = null
 )
 
+data class UpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val progress: Float = 0f,
+    val available: UpdateInfo? = null,
+    val message: String? = null
+)
+
 class MainViewModel(private val repo: AnimeRepository) : ViewModel() {
     val settings: StateFlow<AppSettings> = repo.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -104,6 +120,11 @@ class MainViewModel(private val repo: AnimeRepository) : ViewModel() {
 
     private val _isCheckingServer = MutableStateFlow(false)
     val isCheckingServer: StateFlow<Boolean> = _isCheckingServer.asStateFlow()
+
+    val embeddedServerRunning: StateFlow<Boolean> = TorrServerService.isRunning
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
     private val _onlineVideos = MutableStateFlow<List<YummyVideoItem>>(emptyList())
     val onlineVideos: StateFlow<List<YummyVideoItem>> = _onlineVideos.asStateFlow()
@@ -263,6 +284,107 @@ class MainViewModel(private val repo: AnimeRepository) : ViewModel() {
             _messages.tryEmit("Получено раздач с TorrServer: $count")
         }.onFailure { err ->
             _messages.tryEmit("Ошибка TorrServer: ${err.message}")
+        }
+    }
+
+    fun ensureEmbeddedTorrServer(context: Context) {
+        if (!TorrServerService.hasEmbeddedBinary(context)) return
+        val port = TorrServerService.parseLocalPort(settings.value.torrServerUrl) ?: return
+        if (!TorrServerService.isRunning.value) {
+            TorrServerService.start(context.applicationContext, port)
+        }
+        viewModelScope.launch {
+            repeat(12) {
+                delay(700L)
+                val ver = repo.checkTorrServer(settings.value.torrServerUrl)
+                if (ver != null) {
+                    _torrServerStatus.value = ver
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun startEmbeddedTorrServer(context: Context) {
+        val port = TorrServerService.parseLocalPort(settings.value.torrServerUrl) ?: TorrServerService.DEFAULT_PORT
+        TorrServerService.start(context.applicationContext, port)
+        viewModelScope.launch {
+            repeat(12) {
+                delay(600L)
+                val ver = repo.checkTorrServer(settings.value.torrServerUrl)
+                if (ver != null) {
+                    _torrServerStatus.value = ver
+                    _messages.tryEmit("Встроенный TorrServer запущен: $ver")
+                    return@launch
+                }
+            }
+            checkTorrServerStatus(silent = false)
+        }
+    }
+
+    fun stopEmbeddedTorrServer(context: Context) {
+        TorrServerService.stop(context.applicationContext)
+        _torrServerStatus.value = null
+        _messages.tryEmit("Встроенный TorrServer остановлен")
+    }
+
+    fun checkForUpdates(context: Context) = viewModelScope.launch {
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return@launch
+        _updateState.value = _updateState.value.copy(isChecking = true, message = null)
+        val okHttp = (context.applicationContext as AnimeStreamApplication).container.okHttpClient
+        val res = AppUpdater.checkLatest(okHttp)
+        res.onSuccess { info ->
+            if (info != null) {
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    available = info,
+                    message = "Доступна версия ${info.version}"
+                )
+            } else {
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    available = null,
+                    message = "У вас последняя версия"
+                )
+            }
+        }.onFailure { err ->
+            _updateState.value = _updateState.value.copy(
+                isChecking = false,
+                message = "Ошибка проверки: ${err.message}"
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) = viewModelScope.launch {
+        val info = _updateState.value.available ?: return@launch
+        if (_updateState.value.isDownloading) return@launch
+        _updateState.value = _updateState.value.copy(isDownloading = true, progress = 0f, message = "Загрузка ${info.version}...")
+        val okHttp = (context.applicationContext as AnimeStreamApplication).container.okHttpClient
+        val result = AppUpdater.downloadAndInstall(context.applicationContext, okHttp, info) { p ->
+            _updateState.value = _updateState.value.copy(progress = p)
+        }
+        when (result) {
+            is UpdateInstallResult.LaunchedInstaller -> {
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    progress = 1f,
+                    message = "Открыт установщик. Данные сохранятся."
+                )
+            }
+            is UpdateInstallResult.NeedsInstallPermission -> {
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    message = "Разрешите установку из этого источника и нажмите снова."
+                )
+                _messages.tryEmit("Разрешите установку APK для AnimeStream и повторите")
+            }
+            is UpdateInstallResult.Error -> {
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    message = result.message
+                )
+                _messages.tryEmit(result.message)
+            }
         }
     }
 

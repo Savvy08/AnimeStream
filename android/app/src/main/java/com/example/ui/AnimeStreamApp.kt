@@ -68,6 +68,12 @@ fun AnimeStreamApp(vm: MainViewModel) {
     val searchState by vm.searchState.collectAsStateWithLifecycle()
     val torrServerVersion by vm.torrServerStatus.collectAsStateWithLifecycle()
     val isCheckingServer by vm.isCheckingServer.collectAsStateWithLifecycle()
+    val embeddedServerRunning by vm.embeddedServerRunning.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        vm.ensureEmbeddedTorrServer(context)
+    }
     val onlineVideos by vm.onlineVideos.collectAsStateWithLifecycle()
     val isLoadingVideos by vm.isLoadingVideos.collectAsStateWithLifecycle()
     val isSyncingProfile by vm.isSyncingProfile.collectAsStateWithLifecycle()
@@ -275,6 +281,8 @@ fun AnimeStreamApp(vm: MainViewModel) {
                                 activeTab = settingsTab,
                                 torrServerVersion = torrServerVersion,
                                 isCheckingServer = isCheckingServer,
+                                embeddedServerRunning = embeddedServerRunning,
+                                updateState = updateState,
                                 cacheSizeText = cacheSizeText,
                                 logs = logs,
                                 onSelectTab = vm::setSettingsTab,
@@ -291,6 +299,10 @@ fun AnimeStreamApp(vm: MainViewModel) {
                                 onResetAdBlockCount = { com.example.core.AdBlocker.resetCounter() },
                                 onRamCacheChange = vm::setRamCacheSize,
                                 onTorrServerUrlSave = vm::setTorrServerUrl,
+                                onStartEmbeddedServer = { vm.startEmbeddedTorrServer(context) },
+                                onStopEmbeddedServer = { vm.stopEmbeddedTorrServer(context) },
+                                onCheckUpdates = { vm.checkForUpdates(context) },
+                                onInstallUpdate = { vm.downloadAndInstallUpdate(context) },
                                 onJacRedUrlSave = vm::setJacRedUrl,
                                 onSyncTorrServerList = vm::syncTorrServerList,
                                 onClearCache = { vm.clearPosterCache(context) },

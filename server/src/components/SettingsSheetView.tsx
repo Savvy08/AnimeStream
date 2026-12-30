@@ -50,6 +50,73 @@ export function SettingsSheetView() {
     windows: string;
     linux: string;
   } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    hasUpdate: boolean;
+    assetName: string;
+    downloadUrl: string | null;
+    isCompiledBinary: boolean;
+  } | null>(null);
+  const [updateBusy, setUpdateBusy] = useState<'idle' | 'checking' | 'applying'>('idle');
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+
+  const handleCheckUpdates = async () => {
+    setUpdateBusy('checking');
+    setUpdateMsg(null);
+    try {
+      const r = await fetch('/api/update/check');
+      const d = await r.json();
+      if (!r.ok) {
+        setUpdateMsg(d.error || 'Ошибка проверки обновлений');
+      } else {
+        setUpdateInfo(d);
+        setUpdateMsg(d.hasUpdate ? `Доступна версия ${d.latestVersion}` : 'У вас последняя версия');
+      }
+    } catch {
+      setUpdateMsg('Не удалось связаться с сервером');
+    } finally {
+      setUpdateBusy('idle');
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo?.downloadUrl) return;
+    setUpdateBusy('applying');
+    setUpdateMsg('Скачивание и установка...');
+    try {
+      const r = await fetch('/api/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          downloadUrl: updateInfo.downloadUrl,
+          assetName: updateInfo.assetName,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        setUpdateMsg(d.error || 'Ошибка обновления');
+        setUpdateBusy('idle');
+        return;
+      }
+      setUpdateMsg(d.message || 'Перезапуск сервера...');
+      showToast('Обновление установлено, перезапуск...');
+      const timer = setInterval(async () => {
+        try {
+          const ping = await fetch('/api/meta/providers');
+          if (ping.ok) {
+            clearInterval(timer);
+            window.location.reload();
+          }
+        } catch {
+          // ждем перезапуска
+        }
+      }, 1500);
+    } catch {
+      setUpdateMsg('Ошибка запроса обновления');
+      setUpdateBusy('idle');
+    }
+  };
   const importRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -421,6 +488,42 @@ export function SettingsSheetView() {
                   placeholder="https://jacred.xyz"
                   className="w-full h-9 px-3 rounded-lg bg-[var(--input)] border border-[var(--border-subtle)] text-[12.5px] font-mono-tabular text-[var(--text-primary)] outline-none"
                 />
+              </div>
+            </section>
+
+            <section className="p-5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-3">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  Обновление приложения
+                </h2>
+                <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  Текущая версия: v{updateInfo?.currentVersion || '1.2.0'}. Обновление из GitHub Releases сохраняет data/state.json.
+                </p>
+              </div>
+              {updateMsg && (
+                <div className="text-[12.5px] text-[var(--text-primary)]">{updateMsg}</div>
+              )}
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleCheckUpdates}
+                  disabled={updateBusy !== 'idle'}
+                  className="inline-flex items-center gap-2 h-9 px-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-hover)] disabled:opacity-60"
+                >
+                  <RefreshCw size={14} className={updateBusy === 'checking' ? 'animate-spin' : ''} />
+                  <span>Проверить обновления</span>
+                </button>
+                {updateInfo?.hasUpdate && updateInfo.downloadUrl && (
+                  <button
+                    type="button"
+                    onClick={handleApplyUpdate}
+                    disabled={updateBusy !== 'idle'}
+                    className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-[var(--torrent-accent)] text-white text-[13px] font-medium hover:opacity-90 disabled:opacity-60"
+                  >
+                    <Download size={14} />
+                    <span>Обновить до {updateInfo.latestVersion}</span>
+                  </button>
+                )}
               </div>
             </section>
           </div>

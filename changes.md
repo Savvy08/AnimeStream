@@ -39,3 +39,7 @@
 - Добавлены SVG-иконки `docs/icons/macos.svg`, `linux.svg`, `windows.svg`, `android.svg` и обновлен `README.md` ссылками на все релизы в прежнем коротком стиле.
 - Все 5 сборок сведены в один релиз `v1.1.0`, `android-v1.0` переведен в `prerelease`; ссылки в `README.md`, `android/README.md` и обоих workflow переведены на `v1.1.0`.
 - `AnimeStream-Web-macOS.zip` собран нативно (Bun `bun-darwin-arm64` + ad-hoc `codesign`, 44 MB) и загружен в `v1.1.0`, так как раннер `macos-latest` отменился по очереди.
+- В Android (`v1.2.0`, `versionCode 2`) встроен `TorrServer MatriX.153` (`arm64-v8a`, `jniLibs/arm64-v8a/libtorrserver.so` + `useLegacyPackaging = true`), добавлен Foreground Service `TorrServerService` с автозапуском на локальном порту и кнопками управления в Настройках.
+- В `android/app/src/main/java/com/example/ui/screens/SearchScreen.kt` убрано упоминание `AI Studio` и длинное тире; настроен постоянный ключ подписи APK в GitHub Secrets (`ANDROID_KEYSTORE_*`) для обновлений поверх без потери данных.
+- Во все 3 клиента (Android `AppUpdater.kt` + `FileProvider`, macOS `AppUpdater.swift` с заменой `.app` после выхода, Web/Server `/api/update/check` и `/api/update/apply` с заменой бинарника и `dist/` без удаления `data/state.json`) добавлено обновление из GitHub Releases.
+- Обновлены `build-android.yml`, `build-server.yml`, `build_app.sh`, `README.md` и `android/README.md` под единый релиз `v1.2.0`.

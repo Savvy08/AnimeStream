@@ -38,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -65,11 +66,13 @@ import com.example.core.AppIconManager
 import com.example.core.AppLogger
 import com.example.core.LogEntry
 import com.example.core.LogLevel
+import com.example.core.TorrServerService
 import com.example.data.model.AppSettings
 import com.example.data.model.AppThemeMode
 import com.example.data.model.MetadataProvider
 import com.example.data.model.PlayerMode
 import com.example.data.model.SettingsTab
+import com.example.ui.UpdateUiState
 import com.example.ui.theme.LocalAnimeColors
 
 @Composable
@@ -78,6 +81,8 @@ fun SettingsScreen(
     activeTab: SettingsTab,
     torrServerVersion: String?,
     isCheckingServer: Boolean,
+    embeddedServerRunning: Boolean,
+    updateState: UpdateUiState,
     cacheSizeText: String,
     logs: List<LogEntry>,
     onSelectTab: (SettingsTab) -> Unit,
@@ -94,6 +99,10 @@ fun SettingsScreen(
     onResetAdBlockCount: () -> Unit,
     onRamCacheChange: (Int) -> Unit,
     onTorrServerUrlSave: (String) -> Unit,
+    onStartEmbeddedServer: () -> Unit,
+    onStopEmbeddedServer: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onJacRedUrlSave: (String) -> Unit,
     onSyncTorrServerList: () -> Unit,
     onClearCache: () -> Unit,
@@ -280,16 +289,36 @@ fun SettingsScreen(
             SettingsTab.SYSTEM -> {
                 item {
                     var serverInput by remember(settings.torrServerUrl) { mutableStateOf(settings.torrServerUrl) }
+                    val hasEmbedded = remember(context) { TorrServerService.hasEmbeddedBinary(context) }
                     SettingsCard(title = "Подключение TorrServer") {
                         Text(
-                            text = if (torrServerVersion != null) {
-                                "Подключено: $torrServerVersion"
-                            } else {
-                                "Не подключено. Запустите TorrServe на телефоне (127.0.0.1:8090) или укажите адрес в домашней сети."
+                            text = when {
+                                torrServerVersion != null -> "Подключено: $torrServerVersion"
+                                hasEmbedded && embeddedServerRunning -> "Встроенный сервер запускается..."
+                                hasEmbedded -> "Встроенный TorrServer остановлен."
+                                else -> "Не подключено. Запустите TorrServe на телефоне (127.0.0.1:8090) или укажите адрес в домашней сети."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (torrServerVersion != null) colors.completedCheck else colors.textMuted
                         )
+                        if (hasEmbedded) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onStartEmbeddedServer,
+                                    enabled = !embeddedServerRunning,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Запустить встроенный")
+                                }
+                                OutlinedButton(
+                                    onClick = onStopEmbeddedServer,
+                                    enabled = embeddedServerRunning,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Остановить")
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = serverInput,
                             onValueChange = { serverInput = it },
@@ -313,6 +342,51 @@ fun SettingsScreen(
                             }
                             OutlinedButton(onClick = onSyncTorrServerList) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Загрузить список с сервера", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    SettingsCard(title = "Обновление приложения") {
+                        Text(
+                            text = "Текущая версия: v${updateState.currentVersion}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
+                        updateState.message?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (updateState.available != null) colors.completedCheck else colors.textPrimary
+                            )
+                        }
+                        if (updateState.isDownloading) {
+                            LinearProgressIndicator(
+                                progress = { updateState.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                enabled = !updateState.isChecking && !updateState.isDownloading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (updateState.isChecking) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Проверить обновления")
+                                }
+                            }
+                            updateState.available?.let { info ->
+                                Button(
+                                    onClick = onInstallUpdate,
+                                    enabled = !updateState.isDownloading,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Обновить до ${info.version}")
+                                }
                             }
                         }
                     }

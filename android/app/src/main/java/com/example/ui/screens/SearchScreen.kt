@@ -164,7 +164,7 @@ fun SearchScreen(
                         )
                 ) {
                     Text(
-                        text = "TorrServer не запущен (в предпросмотре AI Studio его нет). На реальном устройстве запустите TorrServe или укажите LAN-адрес в Настройках — а пока доступны magnet-ссылки и онлайн-плеер YummyAnime.",
+                        text = "TorrServer не запущен. Подождите пару секунд, пока запустится встроенный сервер, или укажите внешний адрес в Настройках.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textPrimary,
                         modifier = Modifier.padding(12.dp)

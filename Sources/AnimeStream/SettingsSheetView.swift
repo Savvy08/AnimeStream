@@ -8,6 +8,7 @@ private struct RamCacheOption: Identifiable, Hashable {
 // встроенный экран настроек внутри главного окна (в единой палитре без старых системных кнопок)
 struct SettingsInlineView: View {
     @ObservedObject var vm: AppViewModel
+    @StateObject private var updater = AppUpdater()
     @State private var activeTab: SettingsTab = .appearance
     @State private var jacredUrl: String = ""
     @State private var cacheSizeMB: Int = 128
@@ -273,6 +274,51 @@ struct SettingsInlineView: View {
                     Text(IINALauncher.isInstalled ? "IINA найдена (/Applications/IINA.app) - авто-трекинг времени активен" : "IINA не найдена в /Applications")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+
+            settingsCard(title: "Обновление приложения") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Текущая версия: v\(updater.currentVersion)")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        if let msg = updater.statusMessage {
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(updater.available != nil ? .green : .secondary)
+                        } else {
+                            Text("Проверка новых релизов на GitHub с сохранением данных.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        Task { await updater.checkForUpdates() }
+                    } label: {
+                        if updater.isChecking {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Проверить обновления", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
+                    .disabled(updater.isChecking || updater.isDownloading)
+
+                    if let info = updater.available {
+                        Button {
+                            Task { await updater.downloadAndInstall() }
+                        } label: {
+                            Label("Обновить до \(info.version)", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
+                        .disabled(updater.isDownloading)
+                    }
+                }
+                if updater.isDownloading {
+                    ProgressView(value: updater.progress)
+                        .progressViewStyle(.linear)
                 }
             }
         }

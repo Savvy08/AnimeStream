@@ -16,4 +16,6 @@
 local.properties
 .env
 debug.keystore
+signing.jks
+app/src/main/jniLibs/
 .android-preview/

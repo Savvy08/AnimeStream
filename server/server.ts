@@ -5,6 +5,7 @@ import { spawn, ChildProcess, execFile } from 'child_process';
 import { promisify } from 'util';
 import http from 'http';
 import https from 'https';
+import os from 'os';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -17,6 +18,28 @@ const isCompiledBinary = (() => {
   return name !== 'node' && name !== 'node.exe' && name !== 'bun' && name !== 'bun.exe';
 })();
 const BASE_DIR = isCompiledBinary ? path.dirname(process.execPath) : process.cwd();
+const APP_VERSION = '1.2.0';
+const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/Savvy08/AnimeStream/releases/latest';
+const ALLOWED_RELEASE_DOWNLOAD_PREFIX = 'https://github.com/Savvy08/AnimeStream/releases/download/';
+
+function compareSemver(remote: string, current: string): number {
+  const r = remote.split(/[.\-+]/).map((x) => Number.parseInt(x, 10)).filter((n) => !Number.isNaN(n));
+  const c = current.split(/[.\-+]/).map((x) => Number.parseInt(x, 10)).filter((n) => !Number.isNaN(n));
+  const len = Math.max(r.length, c.length);
+  for (let i = 0; i < len; i++) {
+    const rv = r[i] ?? 0;
+    const cv = c[i] ?? 0;
+    if (rv !== cv) return rv > cv ? 1 : -1;
+  }
+  return 0;
+}
+
+function expectedServerAssetName(): string {
+  if (process.platform === 'darwin') return 'AnimeStream-Web-macOS.zip';
+  if (process.platform === 'win32') return 'AnimeStream-Web-Windows.zip';
+  return 'AnimeStream-Web-Linux.tar.gz';
+}
+
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production' || isCompiledBinary;
 const DATA_DIR = path.resolve(BASE_DIR, 'data');
@@ -1115,7 +1138,168 @@ function buildApp() {
   // 6. Health / allowlist guard (проверка хоста)
   // =========================================================
   app.get('/api/meta/providers', (_req: Request, res: Response) => {
-    res.json({ allowedHosts: [...ALLOWED_METADATA_HOSTS] });
+    res.json({ allowedHosts: [...ALLOWED_METADATA_HOSTS], version: APP_VERSION });
+  });
+
+  // =========================================================
+  // 7. Проверка и установка обновлений из GitHub Releases
+  // =========================================================
+  app.get('/api/update/check', async (_req: Request, res: Response) => {
+    try {
+      const ghRes = await fetch(GITHUB_LATEST_RELEASE_API, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `AnimeStream-Web/${APP_VERSION}`,
+        },
+      });
+      if (!ghRes.ok) {
+        return res.status(502).json({ error: `GitHub вернул HTTP ${ghRes.status}` });
+      }
+      const data = (await ghRes.json()) as {
+        tag_name?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+      };
+      const tag = String(data.tag_name || '').trim();
+      const latestVersion = tag.replace(/^[vV]/, '');
+      const hasUpdate = latestVersion ? compareSemver(latestVersion, APP_VERSION) > 0 : false;
+      const targetName = expectedServerAssetName();
+      const asset = (data.assets || []).find(
+        (a) =>
+          a.name === targetName &&
+          typeof a.browser_download_url === 'string' &&
+          a.browser_download_url.startsWith(ALLOWED_RELEASE_DOWNLOAD_PREFIX)
+      );
+      return res.json({
+        currentVersion: APP_VERSION,
+        latestVersion: latestVersion || APP_VERSION,
+        hasUpdate: hasUpdate && Boolean(asset),
+        assetName: asset?.name || targetName,
+        downloadUrl: asset?.browser_download_url || null,
+        size: asset?.size || 0,
+        isCompiledBinary,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Ошибка проверки обновлений',
+      });
+    }
+  });
+
+  app.post('/api/update/apply', async (req: Request, res: Response) => {
+    try {
+      if (!isCompiledBinary) {
+        return res.status(400).json({
+          error: 'Автообновление работает в собранном бинарнике. Из исходников обнови через git pull.',
+        });
+      }
+      const downloadUrl = String((req.body as { downloadUrl?: string } | undefined)?.downloadUrl || '');
+      const assetName = String((req.body as { assetName?: string } | undefined)?.assetName || expectedServerAssetName());
+      if (
+        !downloadUrl.startsWith(ALLOWED_RELEASE_DOWNLOAD_PREFIX) ||
+        assetName !== expectedServerAssetName()
+      ) {
+        return res.status(400).json({ error: 'Недопустимый адрес или имя архива обновления' });
+      }
+
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animestream-update-'));
+      const archivePath = path.join(workDir, assetName);
+      const extractDir = path.join(workDir, 'extracted');
+      fs.mkdirSync(extractDir, { recursive: true });
+
+      const dlRes = await fetch(downloadUrl, {
+        headers: { 'User-Agent': `AnimeStream-Web/${APP_VERSION}` },
+      });
+      if (!dlRes.ok) {
+        throw new Error(`Ошибка скачивания: HTTP ${dlRes.status}`);
+      }
+      const arrBuf = await dlRes.arrayBuffer();
+      if (arrBuf.byteLength < 100_000) {
+        throw new Error('Скачанный архив поврежден');
+      }
+      fs.writeFileSync(archivePath, Buffer.from(arrBuf));
+
+      if (process.platform === 'win32') {
+        await execFileAsync('powershell', [
+          '-NoProfile',
+          '-Command',
+          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+        ]);
+      } else if (process.platform === 'darwin') {
+        await execFileAsync('unzip', ['-oq', archivePath, '-d', extractDir]);
+      } else {
+        await execFileAsync('tar', ['-xzf', archivePath, '-C', extractDir]);
+      }
+
+      const binName = process.platform === 'win32' ? 'animestream-server.exe' : 'animestream-server';
+      const newBin = path.join(extractDir, binName);
+      const newDist = path.join(extractDir, 'dist');
+      if (!fs.existsSync(newBin) || !fs.existsSync(path.join(newDist, 'index.html'))) {
+        throw new Error('В архиве не найдены бинарник или папка dist/');
+      }
+
+      // замена бинарника и dist после выхода без удаления data/state.json
+      const targetBin = path.join(BASE_DIR, binName);
+      const targetDist = path.join(BASE_DIR, 'dist');
+      const pid = process.pid;
+
+      if (process.platform === 'win32') {
+        const scriptPath = path.join(workDir, 'apply_update.ps1');
+        const ps = [
+          `$ErrorActionPreference = 'Stop'`,
+          `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }`,
+          `Copy-Item -LiteralPath '${newBin.replace(/'/g, "''")}' -Destination '${targetBin.replace(/'/g, "''")}' -Force`,
+          `if (Test-Path -LiteralPath '${targetDist.replace(/'/g, "''")}') { Remove-Item -LiteralPath '${targetDist.replace(/'/g, "''")}' -Recurse -Force }`,
+          `Copy-Item -LiteralPath '${newDist.replace(/'/g, "''")}' -Destination '${targetDist.replace(/'/g, "''")}' -Recurse -Force`,
+          `Start-Process -FilePath '${targetBin.replace(/'/g, "''")}' -WorkingDirectory '${BASE_DIR.replace(/'/g, "''")}'`,
+          `Remove-Item -LiteralPath '${workDir.replace(/'/g, "''")}' -Recurse -Force`,
+        ].join('\n');
+        fs.writeFileSync(scriptPath, ps, 'utf8');
+        const child = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      } else {
+        const scriptPath = path.join(workDir, 'apply_update.sh');
+        const sh = `#!/bin/sh
+PID="$1"
+NEW_BIN="$2"
+NEW_DIST="$3"
+DST_BIN="$4"
+DST_DIST="$5"
+WORK="$6"
+while kill -0 "$PID" 2>/dev/null; do
+  sleep 0.2
+done
+rm -rf "$DST_DIST" && cp -R "$NEW_DIST" "$DST_DIST"
+mv -f "$NEW_BIN" "$DST_BIN"
+chmod +x "$DST_BIN"
+if command -v xattr >/dev/null 2>&1; then
+  xattr -cr "$DST_BIN" 2>/dev/null || true
+fi
+nohup "$DST_BIN" >/dev/null 2>&1 &
+rm -rf "$WORK"
+`;
+        fs.writeFileSync(scriptPath, sh, { mode: 0o755 });
+        const child = spawn('/bin/sh', [scriptPath, String(pid), newBin, newDist, targetBin, targetDist, workDir], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      }
+
+      res.json({ ok: true, message: 'Обновление установлено, сервер перезапускается...' });
+      setTimeout(() => {
+        if (managedTorrServer && !managedTorrServer.killed) {
+          managedTorrServer.kill('SIGTERM');
+        }
+        process.exit(0);
+      }, 450);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Ошибка установки обновления',
+      });
+    }
   });
 
   return app;
