@@ -14,39 +14,9 @@ struct OnlinePlayerInlineView: View {
     @State private var selectedPlayer: String = ""
     @State private var selectedDubbing: String = ""
     @State private var selectedVideoId: Int? = nil
-
-    private var availablePlayers: [String] {
-        var seen = Set<String>()
-        var list: [String] = []
-        for v in videos {
-            if seen.insert(v.player).inserted {
-                list.append(v.player)
-            }
-        }
-        return list
-    }
-
-    private var availableDubbings: [String] {
-        var seen = Set<String>()
-        var list: [String] = []
-        for v in videos where selectedPlayer.isEmpty || v.player == selectedPlayer {
-            if seen.insert(v.dubbing).inserted {
-                list.append(v.dubbing)
-            }
-        }
-        return list
-    }
-
-    private var filteredEpisodes: [YummyVideoItem] {
-        let list = videos.filter { v in
-            (selectedPlayer.isEmpty || v.player == selectedPlayer) &&
-            (selectedDubbing.isEmpty || v.dubbing == selectedDubbing)
-        }
-        var seenNum = Set<String>()
-        return list
-            .sorted { $0.episodeSortKey < $1.episodeSortKey }
-            .filter { seenNum.insert($0.episodeNumber).inserted }
-    }
+    @State private var availablePlayers: [String] = []
+    @State private var availableDubbings: [String] = []
+    @State private var filteredEpisodes: [YummyVideoItem] = []
 
     private var activeVideo: YummyVideoItem? {
         if let id = selectedVideoId, let found = filteredEpisodes.first(where: { $0.id == id }) {
@@ -233,18 +203,37 @@ struct OnlinePlayerInlineView: View {
             isLoading = true
             let loaded = await MetadataClient.shared.fetchYummyVideos(animeId: animeId)
             videos = loaded
+            rebuildPlayers()
             if let preferredPlayer = availablePlayers.first(where: { $0.localizedCaseInsensitiveContains("kodik") }) ?? availablePlayers.first {
                 selectedPlayer = preferredPlayer
+            } else {
+                selectedPlayer = ""
             }
             syncDubbingAndEpisode()
             isLoading = false
         }
     }
 
+    private func rebuildPlayers() {
+        var seen = Set<String>()
+        var list: [String] = []
+        for v in videos where seen.insert(v.player).inserted {
+            list.append(v.player)
+        }
+        availablePlayers = list
+    }
+
     private func syncDubbingAndEpisode() {
-        if !availableDubbings.contains(selectedDubbing) {
-            selectedDubbing = availableDubbings.first(where: { $0.localizedCaseInsensitiveContains("deep") || $0.localizedCaseInsensitiveContains("anilibria") })
-                ?? availableDubbings.first
+        var seen = Set<String>()
+        var dubs: [String] = []
+        for v in videos where (selectedPlayer.isEmpty || v.player == selectedPlayer) && seen.insert(v.dubbing).inserted {
+            dubs.append(v.dubbing)
+        }
+        availableDubbings = dubs
+
+        if !dubs.contains(selectedDubbing) {
+            selectedDubbing = dubs.first(where: { $0.localizedCaseInsensitiveContains("deep") || $0.localizedCaseInsensitiveContains("anilibria") })
+                ?? dubs.first
                 ?? ""
         }
         syncEpisodeForCurrentFilter()
@@ -252,10 +241,20 @@ struct OnlinePlayerInlineView: View {
 
     private func syncEpisodeForCurrentFilter() {
         let currentNum = activeVideo?.episodeNumber
-        if let num = currentNum, let same = filteredEpisodes.first(where: { $0.episodeNumber == num }) {
+        let matching = videos.filter { v in
+            (selectedPlayer.isEmpty || v.player == selectedPlayer) &&
+            (selectedDubbing.isEmpty || v.dubbing == selectedDubbing)
+        }
+        var seenNum = Set<String>()
+        let eps = matching
+            .sorted { $0.episodeSortKey < $1.episodeSortKey }
+            .filter { seenNum.insert($0.episodeNumber).inserted }
+        filteredEpisodes = eps
+
+        if let num = currentNum, let same = eps.first(where: { $0.episodeNumber == num }) {
             selectedVideoId = same.id
         } else {
-            selectedVideoId = filteredEpisodes.first?.id
+            selectedVideoId = eps.first?.id
         }
     }
 }
@@ -287,6 +286,13 @@ struct EmbedPlayerWebView: NSViewRepresentable {
         if context.coordinator.lastURL != url {
             load(url, in: webView, coordinator: context.coordinator)
         }
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.loadHTMLString("", baseURL: nil)
     }
 
     private func load(_ url: URL, in webView: WKWebView, coordinator: Coordinator) {

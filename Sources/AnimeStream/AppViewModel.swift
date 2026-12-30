@@ -7,6 +7,9 @@ final class AppViewModel: ObservableObject {
     @Published var serverVersion: String?
     @Published var serverStatus: String = "Подключение к TorrServer..."
     @Published var isServerReady: Bool = false
+    @Published var isServerStarting: Bool = false
+    @Published var hasPendingCoreRestart: Bool = false
+    @Published var paramsAppliedNotice: Bool = false
 
     @Published var torrents: [TorrentItem] = []
     @Published var selectedTorrentHash: String?
@@ -33,11 +36,33 @@ final class AppViewModel: ObservableObject {
 
     @Published var appState: AppState
 
+    private struct ActivePlaybackSession {
+        let socketPath: String
+        let torrentHash: String
+        let fileId: Int
+        let episodeNumber: Int?
+        let mode: PerformanceMode
+        let cores: Int
+        let startedAt: Date
+    }
+
     private let process = TorrServerProcess(port: 18095)
     private let client = TorrServerClient(port: 18095)
     private let store = ProgressStore()
+    private var serverStartTask: Task<Bool, Never>?
+    private var activePlayTask: Task<Void, Never>?
     private var ipcMonitorTask: Task<Void, Never>?
     private var metadataPollTask: Task<Void, Never>?
+    private var activePlayback: ActivePlaybackSession?
+    private var isShuttingDown = false
+    private var lastDiskSaveAt: Date = .distantPast
+    private var hasUnsavedProgress = false
+    private var tabCountsCache: [LibraryTab: Int] = [:]
+
+    private var torrServerDiskCacheDir: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("AnimeStream/torrserver/cache", isDirectory: true)
+    }
 
     init() {
         let loaded = store.load()
@@ -46,11 +71,17 @@ final class AppViewModel: ObservableObject {
         if let first = self.torrents.first(where: { (loaded.progress[$0.hash]?.status ?? .watching) == .watching }) ?? self.torrents.first {
             self.selectedTorrentHash = first.hash
         }
-        IconManager.apply(iconId: loaded.selectedIconId, persistToBundle: true)
+        if loaded.lazyTorrServerStart {
+            self.serverStatus = "TorrServer в ожидании"
+        }
+        // на старте применяем иконку только в памяти, без перезаписи .app и lsregister
+        IconManager.apply(iconId: loaded.selectedIconId, persistToBundle: false)
+        IINALauncher.cleanupStaleSockets()
         AppPalette.animationsEnabled = !loaded.disableAnimations
         applySystemAppearance(loaded.themeMode)
         migratePlannedToYummyLibraryIfNeeded()
         sanitizeInvalidPositions()
+        rebuildTabCounts()
     }
 
     var uiAnimation: Animation? {
@@ -160,11 +191,13 @@ final class AppViewModel: ObservableObject {
 
     func setWorkspace(_ workspace: AppWorkspace) {
         appState.activeWorkspace = workspace
+        rebuildTabCounts()
         store.save(appState)
     }
 
     func setCombineWorkspaces(_ combine: Bool) {
         appState.combineWorkspaces = combine
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -180,37 +213,222 @@ final class AppViewModel: ObservableObject {
         return torrents.first { $0.hash == selectedTorrentHash }
     }
 
-    // фоновый старт встроенного сервера и однократная синхронизация
-    func startServer() async {
-        errorMessage = nil
-        AppLogger.shared.info("Старт встроенного TorrServer...")
-        do {
-            try process.start()
-            if let version = await client.waitUntilReady(timeoutSeconds: 10) {
-                self.serverVersion = version
-                self.isServerReady = true
-                self.serverStatus = "TorrServer \(version) (RAM \(appState.cacheSizeMB) МБ)"
-                AppLogger.shared.info("TorrServer готов: \(version), RAM=\(appState.cacheSizeMB)MB")
-                try? await client.configureRamCache(cacheSizeMB: appState.cacheSizeMB, lightweightMode: appState.lightweightMode)
-                await refreshTorrents(forceFetchSelected: false)
-            } else {
-                self.serverStatus = "Сервер не запущен (офлайн-кэш)"
-                AppLogger.shared.warn("TorrServer не ответил за 10с")
+    // инициализация при открытии окна с учетом ленивого старта и автопроверки обновлений
+    func handleAppLaunch() async {
+        if appState.autoCheckUpdates {
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                await AppUpdater.shared.checkForUpdatesSilently()
             }
-        } catch {
-            self.serverStatus = "Ошибка запуска сервера"
-            self.errorMessage = error.localizedDescription
-            AppLogger.shared.error("Ошибка старта TorrServer: \(error.localizedDescription)")
+        }
+        if appState.lazyTorrServerStart {
+            serverStatus = "TorrServer в ожидании"
+            AppLogger.shared.info("Ленивый старт включен - TorrServer ждет обращения к торрентам")
+            return
+        }
+        _ = await ensureServerStarted()
+    }
+
+    // гарантированный одиночный старт встроенного сервера в фоне (без фриза ui)
+    @discardableResult
+    func ensureServerStarted() async -> Bool {
+        if isServerReady && process.isRunning {
+            return true
+        }
+        if let runningTask = serverStartTask {
+            return await runningTask.value
+        }
+
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            self.isServerStarting = true
+            self.errorMessage = nil
+            self.serverStatus = "Запуск TorrServer..."
+            let cores = self.appState.cpuCoreLimit
+            let mode = self.appState.performanceMode
+            let cacheMB = self.appState.cacheSizeMB
+            let useDisk = self.appState.useDiskCache
+            let diskDir = self.torrServerDiskCacheDir
+            AppLogger.shared.info("Старт встроенного TorrServer (ядер: \(cores), режим: \(mode.rawValue))...")
+
+            defer {
+                self.isServerStarting = false
+                self.serverStartTask = nil
+            }
+
+            do {
+                if useDisk {
+                    try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+                }
+                let procRef = self.process
+                try await Task.detached(priority: .utility) {
+                    try procRef.start(cpuCores: cores, mode: mode, cacheSizeMB: cacheMB)
+                }.value
+
+                if let version = await self.client.waitUntilReady(timeoutSeconds: 10) {
+                    self.serverVersion = version
+                    self.isServerReady = true
+                    self.hasPendingCoreRestart = false
+                    self.updateServerStatusLabel()
+                    AppLogger.shared.info("TorrServer готов: \(version), RAM=\(cacheMB)MB, диск=\(useDisk), ядер=\(cores)")
+                    try? await self.client.configureRamCache(
+                        cacheSizeMB: cacheMB,
+                        performanceMode: mode,
+                        useDiskCache: useDisk,
+                        diskCachePath: diskDir.path,
+                        downloadRateLimitMB: self.appState.downloadRateLimitMB
+                    )
+                    await self.refreshTorrentsInternal(forceFetchSelected: false)
+                    return true
+                } else {
+                    self.isServerReady = false
+                    self.serverStatus = "TorrServer не запущен"
+                    AppLogger.shared.warn("TorrServer не ответил за 10с")
+                    return false
+                }
+            } catch {
+                self.isServerReady = false
+                self.serverStatus = "Ошибка запуска сервера"
+                self.errorMessage = error.localizedDescription
+                AppLogger.shared.error("Ошибка старта TorrServer: \(error.localizedDescription)")
+                return false
+            }
+        }
+        serverStartTask = task
+        return await task.value
+    }
+
+    func startServer() async {
+        _ = await ensureServerStarted()
+    }
+
+    private func updateServerStatusLabel() {
+        guard isServerReady else {
+            serverStatus = appState.lazyTorrServerStart
+                ? "TorrServer в ожидании"
+                : "TorrServer не запущен"
+            return
+        }
+        let ver = serverVersion ?? ""
+        serverStatus = ver.isEmpty ? "TorrServer запущен" : "TorrServer \(ver)"
+    }
+
+    // мгновенная проверка живого сокета iina без 30-секундной задержки
+    private func isPlayerCurrentlyAlive() async -> Bool {
+        if activePlayTask != nil { return true }
+        guard let existing = activePlayback else { return false }
+        let sock = existing.socketPath
+        let alive = await Task.detached(priority: .utility) {
+            MpvIPCClient(socketPath: sock).isAlive()
+        }.value
+        if !alive {
+            ipcMonitorTask?.cancel()
+            activePlayback = nil
+        }
+        return alive
+    }
+
+    // закрытие плеера прямо из приложения и немедленное применение новых параметров
+    func closeActivePlayerAndApply() async {
+        activePlayTask?.cancel()
+        activePlayTask = nil
+        ipcMonitorTask?.cancel()
+        if let existing = activePlayback {
+            let hash = existing.torrentHash
+            let sock = existing.socketPath
+            activePlayback = nil
+            await IINALauncher.closePreviousSession(socketPath: sock)
+            if isServerReady {
+                try? await client.dropTorrent(hash: hash)
+            }
+            if appState.useDiskCache {
+                await clearTorrServerDiskCacheDir()
+            }
+        }
+        // на случай если окно закрылось, но процесс iina еще висит
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: IINALauncher.bundleIdentifier) {
+            app.terminate()
+        }
+        hasPendingCoreRestart = false
+        if isServerReady {
+            await restartServerIfIdle()
+        }
+        paramsAppliedNotice = true
+        AppLogger.shared.info("IINA закрыта из приложения, новые параметры применены")
+    }
+
+    private func restartServerIfIdle() async {
+        guard isServerReady else { return }
+        if await isPlayerCurrentlyAlive() {
+            hasPendingCoreRestart = true
+            paramsAppliedNotice = false
+            AppLogger.shared.info("Новые параметры (ядер: \(appState.cpuCoreLimit), буфер: \(appState.cacheSizeMB) МБ) применятся после закрытия плеера")
+            updateServerStatusLabel()
+            return
+        }
+        hasPendingCoreRestart = false
+        metadataPollTask?.cancel()
+        let procRef = self.process
+        await Task.detached(priority: .utility) {
+            procRef.stop()
+        }.value
+        isServerReady = false
+        let started = await ensureServerStarted()
+        if started {
+            paramsAppliedNotice = true
         }
     }
 
+    private func stopServerForIdle() {
+        guard activePlayback == nil && activePlayTask == nil else { return }
+        metadataPollTask?.cancel()
+        serverStartTask?.cancel()
+        serverStartTask = nil
+        isServerReady = false
+        isServerStarting = false
+        updateServerStatusLabel()
+        let procRef = self.process
+        Task.detached(priority: .utility) {
+            procRef.stop()
+        }
+        AppLogger.shared.info("TorrServer переведен в режим ожидания")
+    }
+
+    private func clearTorrServerDiskCacheDir() async {
+        let dir = torrServerDiskCacheDir
+        await Task.detached(priority: .utility) {
+            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for f in files {
+                    try? FileManager.default.removeItem(at: f)
+                }
+            }
+        }.value
+    }
+
     func shutdown() {
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        activePlayTask?.cancel()
         ipcMonitorTask?.cancel()
         metadataPollTask?.cancel()
+        serverStartTask?.cancel()
+        if let sock = activePlayback?.socketPath {
+            MpvIPCClient(socketPath: sock).quit()
+            activePlayback = nil
+        }
+        client.cancelAllProbes()
+        client.shutdownSessions()
+        store.saveImmediately(appState)
         process.stop()
+        IINALauncher.cleanupStaleSockets()
     }
 
     func refreshTorrents(forceFetchSelected: Bool = true) async {
+        guard await ensureServerStarted() else { return }
+        await refreshTorrentsInternal(forceFetchSelected: forceFetchSelected)
+    }
+
+    private func refreshTorrentsInternal(forceFetchSelected: Bool) async {
         guard isServerReady else { return }
         do {
             let list = try await client.listTorrents()
@@ -223,6 +441,7 @@ final class AppViewModel: ObservableObject {
             }
             self.torrents = merged
             self.appState.cachedTorrents = merged
+            self.rebuildTabCounts()
             self.store.save(self.appState)
             await fetchMissingPosters()
 
@@ -243,8 +462,16 @@ final class AppViewModel: ObservableObject {
         detailSection = .torrent
         selectedTorrentHash = hash
         selectedDetails = torrents.first { $0.hash == hash }
-        if let current = selectedDetails, current.videoFiles.isEmpty, isServerReady {
-            startMetadataPolling(hash: hash)
+        if let current = selectedDetails, current.videoFiles.isEmpty {
+            if isServerReady {
+                startMetadataPolling(hash: hash)
+            } else if appState.lazyTorrServerStart {
+                Task {
+                    if await ensureServerStarted(), self.selectedTorrentHash == hash {
+                        self.startMetadataPolling(hash: hash)
+                    }
+                }
+            }
         } else {
             metadataPollTask?.cancel()
             isPollingMetadata = false
@@ -351,6 +578,7 @@ final class AppViewModel: ObservableObject {
         }
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -373,6 +601,7 @@ final class AppViewModel: ObservableObject {
         }
         prog.updatedAt = Date()
         appState.progress[torrent.hash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -403,7 +632,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func fetchMetadataOnce(hash: String) async {
-        guard isServerReady else { return }
+        guard await ensureServerStarted() else { return }
         var updated = await client.fetchStreamStat(hash: hash)
         if updated == nil {
             updated = try? await client.getTorrent(hash: hash)
@@ -468,11 +697,15 @@ final class AppViewModel: ObservableObject {
         let link = (rawLink ?? magnetInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty else { return }
         errorMessage = nil
+        guard await ensureServerStarted() else {
+            errorMessage = "Не удалось запустить TorrServer"
+            return
+        }
         AppLogger.shared.info("Добавление раздачи: \(title.isEmpty ? String(link.prefix(40)) : title)")
         do {
             let item = try await client.addTorrent(link: link, title: title)
             if rawLink == nil { magnetInput = "" }
-            await refreshTorrents(forceFetchSelected: false)
+            await refreshTorrentsInternal(forceFetchSelected: false)
             selectTorrent(item.hash)
             if selectedTorrent?.videoFiles.isEmpty ?? true {
                 startMetadataPolling(hash: item.hash)
@@ -485,12 +718,16 @@ final class AppViewModel: ObservableObject {
 
     func uploadTorrentFile(url: URL) async {
         errorMessage = nil
+        guard await ensureServerStarted() else {
+            errorMessage = "Не удалось запустить TorrServer"
+            return
+        }
         AppLogger.shared.info("Загрузка .torrent файла: \(url.lastPathComponent)")
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
             let item = try await client.uploadTorrentFile(fileURL: url)
-            await refreshTorrents(forceFetchSelected: false)
+            await refreshTorrentsInternal(forceFetchSelected: false)
             selectTorrent(item.hash)
             await fetchMetadataOnce(hash: item.hash)
         } catch {
@@ -501,11 +738,12 @@ final class AppViewModel: ObservableObject {
 
     func removeTorrent(_ hash: String) async {
         do {
-            if isServerReady {
+            if await ensureServerStarted() {
                 try await client.removeTorrent(hash: hash)
             }
             torrents.removeAll { $0.hash == hash }
             appState.cachedTorrents = torrents
+            rebuildTabCounts()
             store.save(appState)
             if selectedTorrentHash == hash {
                 selectedTorrentHash = filteredTorrents(for: activeTab).first?.hash
@@ -548,12 +786,20 @@ final class AppViewModel: ObservableObject {
         async let cardsTask = MetadataClient.shared.searchAnime(query: q, provider: provider)
 
         var collected: [SearchResult] = []
+        let primaryJacRed = appState.jacredUrl
+        let mirrorJacRed = appState.jacredMirrorUrl
         for term in searchTerms {
             async let nnm = client.searchNNMClub(query: term)
-            async let rutor = isServerReady ? client.searchRutor(query: term) : []
-            async let jacred = client.searchJacRed(baseURLString: appState.jacredUrl, query: term)
+            async let jacredPrimary = client.searchJacRed(baseURLString: primaryJacRed, query: term)
             async let nyaa = client.searchNyaa(query: term)
-            collected += await (nnm + rutor + jacred + nyaa)
+            let jrResults = await jacredPrimary
+            let jrFinal: [SearchResult]
+            if jrResults.isEmpty && !mirrorJacRed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                jrFinal = await client.searchJacRed(baseURLString: mirrorJacRed, query: term)
+            } else {
+                jrFinal = jrResults
+            }
+            collected += await (nnm + nyaa) + jrFinal
         }
 
         let fetchedCards = await cardsTask
@@ -564,8 +810,7 @@ final class AppViewModel: ObservableObject {
             let cleanAlt = simplifiedQuery(alt)
             async let nyaaAlt = client.searchNyaa(query: cleanAlt)
             async let nnmAlt = client.searchNNMClub(query: cleanAlt)
-            async let rutorAlt = isServerReady ? client.searchRutor(query: cleanAlt) : []
-            collected += await (nyaaAlt + nnmAlt + rutorAlt)
+            collected += await (nyaaAlt + nnmAlt)
         }
 
         // дедупликация по infohash/magnet
@@ -603,6 +848,7 @@ final class AppViewModel: ObservableObject {
         prog.status = status
         prog.updatedAt = Date()
         appState.progress[hash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -641,6 +887,7 @@ final class AppViewModel: ObservableObject {
         recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -660,6 +907,7 @@ final class AppViewModel: ObservableObject {
         recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -686,6 +934,7 @@ final class AppViewModel: ObservableObject {
         recalcTorrentCompletion(torrentHash: torrent.hash, prog: &prog)
         prog.updatedAt = Date()
         appState.progress[torrent.hash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -731,6 +980,7 @@ final class AppViewModel: ObservableObject {
         }
         prog.updatedAt = Date()
         appState.progress[torrent.hash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -828,39 +1078,58 @@ final class AppViewModel: ObservableObject {
     }
 
     func countForTab(_ tab: LibraryTab) -> Int {
+        if let cached = tabCountsCache[tab] {
+            return cached
+        }
+        rebuildTabCounts()
+        return tabCountsCache[tab] ?? 0
+    }
+
+    // однократный пересчет счетчиков вкладок без 2600 лишних итераций при рендере
+    func rebuildTabCounts() {
         let includeTorrents = appState.combineWorkspaces || appState.activeWorkspace == .torrents
         let includeYummy = appState.combineWorkspaces || appState.activeWorkspace == .yummyanime
 
-        var total = 0
+        var counts: [LibraryTab: Int] = [
+            .watching: 0,
+            .completed: 0,
+            .planned: 0,
+            .onHold: 0,
+            .all: 0
+        ]
+
         if includeTorrents {
-            switch tab {
-            case .all:
-                total += torrents.count
-            case .watching:
-                total += torrents.filter { status(for: $0.hash) == .watching || !episodesWithStatus(.watching, for: $0.hash).isEmpty }.count
-            case .completed:
-                total += torrents.filter { status(for: $0.hash) == .completed || !episodesWithStatus(.completed, for: $0.hash).isEmpty || !(appState.progress[itemHash($0)]?.watchedFileIds.isEmpty ?? true) }.count
-            case .planned:
-                total += torrents.filter { status(for: $0.hash) == .planned || !episodesWithStatus(.planned, for: $0.hash).isEmpty }.count
-            case .onHold:
-                total += torrents.filter { status(for: $0.hash) == .onHold || !episodesWithStatus(.onHold, for: $0.hash).isEmpty }.count
+            counts[.all, default: 0] += torrents.count
+            for t in torrents {
+                let st = status(for: t.hash)
+                if st == .watching || !episodesWithStatus(.watching, for: t.hash).isEmpty {
+                    counts[.watching, default: 0] += 1
+                }
+                if st == .completed || !episodesWithStatus(.completed, for: t.hash).isEmpty || !(appState.progress[t.hash]?.watchedFileIds.isEmpty ?? true) {
+                    counts[.completed, default: 0] += 1
+                }
+                if st == .planned || !episodesWithStatus(.planned, for: t.hash).isEmpty {
+                    counts[.planned, default: 0] += 1
+                }
+                if st == .onHold || !episodesWithStatus(.onHold, for: t.hash).isEmpty {
+                    counts[.onHold, default: 0] += 1
+                }
             }
         }
+
         if includeYummy {
-            switch tab {
-            case .all:
-                total += appState.yummyLibrary.count
-            case .watching:
-                total += appState.yummyLibrary.filter { $0.status == .watching }.count
-            case .completed:
-                total += appState.yummyLibrary.filter { $0.status == .completed }.count
-            case .planned:
-                total += appState.yummyLibrary.filter { $0.status == .planned }.count
-            case .onHold:
-                total += appState.yummyLibrary.filter { $0.status == .onHold }.count
+            counts[.all, default: 0] += appState.yummyLibrary.count
+            for entry in appState.yummyLibrary {
+                switch entry.status {
+                case .watching: counts[.watching, default: 0] += 1
+                case .completed: counts[.completed, default: 0] += 1
+                case .planned: counts[.planned, default: 0] += 1
+                case .onHold: counts[.onHold, default: 0] += 1
+                }
             }
         }
-        return total
+
+        tabCountsCache = counts
     }
 
     private func itemHash(_ item: TorrentItem) -> String { item.hash }
@@ -889,6 +1158,7 @@ final class AppViewModel: ObservableObject {
             )
             appState.yummyLibrary.insert(entry, at: 0)
         }
+        rebuildTabCounts()
         store.save(appState)
         if appState.yummyProfile.mode == .token, let token = appState.yummyProfile.accessToken, !token.isEmpty {
             Task { await MetadataClient.shared.pushYummyStatus(animeId: entryId, status: status, token: token) }
@@ -899,6 +1169,7 @@ final class AppViewModel: ObservableObject {
         if let idx = appState.yummyLibrary.firstIndex(where: { $0.id == animeId }) {
             appState.yummyLibrary[idx].status = status
             appState.yummyLibrary[idx].updatedAt = Date()
+            rebuildTabCounts()
             store.save(appState)
             if appState.yummyProfile.mode == .token, let token = appState.yummyProfile.accessToken, !token.isEmpty {
                 Task { await MetadataClient.shared.pushYummyStatus(animeId: animeId, status: status, token: token) }
@@ -994,6 +1265,7 @@ final class AppViewModel: ObservableObject {
             }
             appState.yummyLibrary = Array(byId.values).sorted { $0.updatedAt > $1.updatedAt }
             appState.yummyProfile.lastSyncAt = Date()
+            rebuildTabCounts()
             store.save(appState)
             AppLogger.shared.info("Синхронизация YummyAnime: загружено \(remote.count) тайтлов")
         } catch {
@@ -1013,6 +1285,7 @@ final class AppViewModel: ObservableObject {
     func removeYummyEntry(animeId: Int) {
         appState.yummyLibrary.removeAll { $0.id == animeId }
         appState.plannedAnimes.removeAll { $0.id == animeId }
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -1065,7 +1338,8 @@ final class AppViewModel: ObservableObject {
 
     func probeFileDuration(hash: String, fileId: Int) async {
         let key = durationKey(hash: hash, fileId: fileId)
-        guard probingFileKey != key, isServerReady else { return }
+        guard probingFileKey != key else { return }
+        guard await ensureServerStarted() else { return }
         probingFileKey = key
         AppLogger.shared.info("ffprobe таймкодов: hash=\(hash.prefix(8)) fileId=\(fileId)")
         if let dur = await client.probeDurationSeconds(hash: hash, fileId: fileId), dur > 60 {
@@ -1078,7 +1352,7 @@ final class AppViewModel: ObservableObject {
         if probingFileKey == key { probingFileKey = nil }
     }
 
-    // прогрев буфера, запуск iina с уникальным сокетом и трекинг реального воспроизведения
+    // прогрев буфера и запуск строго одного окна iina без плодящихся процессов
     func playEpisode(
         torrentHash: String,
         file: TorrentFileStat,
@@ -1086,14 +1360,17 @@ final class AppViewModel: ObservableObject {
         episodeNumber: Int? = nil,
         startSeconds: Int? = nil
     ) {
-        guard isServerReady else {
-            errorMessage = "TorrServer еще запускается - подожди пару секунд"
+        // игнорируем повторные клики по той же серии, пока она уже запускается
+        if loadingFileId == file.id && loadingEpisodeNumber == episodeNumber {
             return
         }
+
         guard let url = client.streamURL(hash: torrentHash, file: file) else {
             errorMessage = "Не удалось собрать ссылку на поток"
             return
         }
+
+        activePlayTask?.cancel()
         errorMessage = nil
         loadingFileId = file.id
         loadingEpisodeNumber = episodeNumber
@@ -1101,18 +1378,148 @@ final class AppViewModel: ObservableObject {
         let targetStart = startSeconds ?? savedPosition(torrentHash: torrentHash, fileId: file.id, episode: episodeNumber)
         let label = episodeNumber.map { "Серия \($0)" } ?? (file.episodeLabel ?? file.fileName)
         let mediaTitle = torrentTitle.isEmpty ? label : "\(label) - \(torrentTitle)"
+        let currentMode = appState.performanceMode
+        let currentCores = appState.cpuCoreLimit
 
-        Task {
-            await client.preload(hash: torrentHash, fileId: file.id)
+        activePlayTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.loadingFileId == file.id && self.loadingEpisodeNumber == episodeNumber {
+                    self.loadingFileId = nil
+                    self.loadingEpisodeNumber = nil
+                }
+                self.activePlayTask = nil
+            }
+
+            guard await self.ensureServerStarted() else {
+                self.errorMessage = "Не удалось запустить TorrServer"
+                return
+            }
+            if Task.isCancelled { return }
+
+            // проверяем, жива ли уже открытая нами iina (включая фазу старта до 6с)
+            if let existing = self.activePlayback {
+                var alive = await Task.detached(priority: .utility) {
+                    MpvIPCClient(socketPath: existing.socketPath).isAlive()
+                }.value
+                let recentlyLaunched = Date().timeIntervalSince(existing.startedAt) < 6.0
+
+                // если iina только стартует и еще не создала сокет - не плодим второй процесс
+                if !alive && recentlyLaunched {
+                    let sameMedia = (existing.torrentHash == torrentHash && existing.fileId == file.id)
+                    let sameSettings = (existing.mode == currentMode && existing.cores == currentCores)
+                    if sameMedia && sameSettings {
+                        IINALauncher.activateRunningApp()
+                        AppLogger.shared.info("IINA еще запускается на этом файле - повторный клик проигнорирован")
+                        return
+                    }
+                    // для другой серии ждем до 3.5с появления сокета, чтобы переключить без второго окна
+                    let waitDeadline = Date().addingTimeInterval(3.5)
+                    while Date() < waitDeadline && !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        alive = await Task.detached(priority: .utility) {
+                            MpvIPCClient(socketPath: existing.socketPath).isAlive()
+                        }.value
+                        if alive { break }
+                    }
+                }
+                if Task.isCancelled { return }
+
+                if alive {
+                    let sameMedia = (existing.torrentHash == torrentHash && existing.fileId == file.id)
+                    let sameSettings = (existing.mode == currentMode && existing.cores == currentCores)
+
+                    if sameMedia && sameSettings {
+                        // та же раздача уже играет в iina - просто переводим фокус и при нужде перематываем
+                        let explicitSeek = startSeconds ?? (existing.episodeNumber != episodeNumber ? targetStart : nil)
+                        if let seekTo = explicitSeek, seekTo >= 0 {
+                            let sock = existing.socketPath
+                            await Task.detached(priority: .utility) {
+                                MpvIPCClient(socketPath: sock).seek(to: seekTo)
+                            }.value
+                        }
+                        self.activePlayback = ActivePlaybackSession(
+                            socketPath: existing.socketPath,
+                            torrentHash: torrentHash,
+                            fileId: file.id,
+                            episodeNumber: episodeNumber,
+                            mode: currentMode,
+                            cores: currentCores,
+                            startedAt: existing.startedAt
+                        )
+                        IINALauncher.activateRunningApp()
+                        AppLogger.shared.info("IINA уже открыта на этом файле - переведен фокус без дубля")
+                        return
+                    }
+
+                    if sameSettings {
+                        // другая серия в том же режиме - переключаем файл прямо в открытом окне iina через ipc
+                        await self.client.preload(hash: torrentHash, fileId: file.id)
+                        if Task.isCancelled { return }
+
+                        let sock = existing.socketPath
+                        let switched = await Task.detached(priority: .utility) {
+                            let ipc = MpvIPCClient(socketPath: sock)
+                            ipc.setProperty("force-media-title", value: mediaTitle)
+                            return ipc.loadFile(url: url.absoluteString)
+                        }.value
+
+                        if switched {
+                            try? await Task.sleep(nanoseconds: 600_000_000)
+                            if Task.isCancelled { return }
+                            self.activePlayback = ActivePlaybackSession(
+                                socketPath: sock,
+                                torrentHash: torrentHash,
+                                fileId: file.id,
+                                episodeNumber: episodeNumber,
+                                mode: currentMode,
+                                cores: currentCores,
+                                startedAt: Date()
+                            )
+                            IINALauncher.activateRunningApp()
+                            AppLogger.shared.info("IINA переключена через IPC без нового окна: fileId=\(file.id)")
+                            self.startMpvMonitor(
+                                socketPath: sock,
+                                torrentHash: torrentHash,
+                                file: file,
+                                episodeNumber: episodeNumber,
+                                targetStartSeconds: targetStart
+                            )
+                            return
+                        }
+                    }
+
+                    // настройки изменились или ipc не переключил файл - закрываем старую сессию перед открытием новой
+                    self.ipcMonitorTask?.cancel()
+                    await IINALauncher.closePreviousSession(socketPath: existing.socketPath)
+                    self.activePlayback = nil
+                } else {
+                    self.activePlayback = nil
+                }
+            }
+
+            if Task.isCancelled { return }
+            await self.client.preload(hash: torrentHash, fileId: file.id)
+            if Task.isCancelled { return }
+
             do {
                 let socketPath = try IINALauncher.open(
                     streamURL: url,
                     title: mediaTitle,
                     startSeconds: targetStart,
-                    lightweightMode: appState.lightweightMode
+                    performanceMode: currentMode,
+                    cpuCores: currentCores
                 )
-                // статус «Смотрю» поставим только после реального старта воспроизведения в iina
-                startMpvMonitor(
+                self.activePlayback = ActivePlaybackSession(
+                    socketPath: socketPath,
+                    torrentHash: torrentHash,
+                    fileId: file.id,
+                    episodeNumber: episodeNumber,
+                    mode: currentMode,
+                    cores: currentCores,
+                    startedAt: Date()
+                )
+                self.startMpvMonitor(
                     socketPath: socketPath,
                     torrentHash: torrentHash,
                     file: file,
@@ -1120,12 +1527,8 @@ final class AppViewModel: ObservableObject {
                     targetStartSeconds: targetStart
                 )
             } catch {
-                errorMessage = error.localizedDescription
+                self.errorMessage = error.localizedDescription
                 AppLogger.shared.error("Ошибка запуска IINA: \(error.localizedDescription)")
-            }
-            if loadingFileId == file.id {
-                loadingFileId = nil
-                loadingEpisodeNumber = nil
             }
         }
     }
@@ -1153,6 +1556,7 @@ final class AppViewModel: ObservableObject {
         }
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
+        rebuildTabCounts()
         store.save(appState)
     }
 
@@ -1213,14 +1617,19 @@ final class AppViewModel: ObservableObject {
             var sessionStartEp = startEp
             var playedSeconds: Double = 0
             var lastPos: Double = firstPos
+            var lastReportedPos: Double = firstPos
+            var lastUIUpdateAt = Date()
             var missCount = 0
 
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                guard let pos = ipc.getDoubleProperty("time-pos") else {
+                let pollSecs = await self?.appState.performanceMode.ipcPollIntervalSeconds ?? 8
+                try? await Task.sleep(nanoseconds: pollSecs * 1_000_000_000)
+                if Task.isCancelled { break }
+                guard ipc.isSocketPresent, let pos = ipc.getDoubleProperty("time-pos") else {
                     missCount += 1
-                    if missCount >= 3 {
+                    if !ipc.isSocketPresent || missCount >= 2 {
                         AppLogger.shared.info("IINA закрыта, трекинг остановлен на \(Int(lastPos))s")
+                        await self?.handlePlaybackClosed(socketPath: socketPath, torrentHash: torrentHash)
                         break
                     }
                     continue
@@ -1228,10 +1637,23 @@ final class AppViewModel: ObservableObject {
                 missCount = 0
 
                 let delta = pos - lastPos
-                if delta > 0 && delta < 15 {
+                if delta > 0 && delta < 30 {
                     playedSeconds += delta
                 }
                 lastPos = pos
+
+                // на паузе не трогаем published-состояние и не гоняем запись на диск
+                if abs(pos - lastReportedPos) < 2.0 {
+                    continue
+                }
+
+                // когда окно свернуто или позади полноэкранной iina, обновляем секунды реже (раз в 24с)
+                let appActive = await MainActor.run { NSApp.isActive }
+                if !appActive && Date().timeIntervalSince(lastUIUpdateAt) < 24 {
+                    continue
+                }
+                lastReportedPos = pos
+                lastUIUpdateAt = Date()
 
                 let dur = ipc.getDoubleProperty("duration") ?? initialDur
                 if file.isMultiEpisodePack, let activeEp = file.episodeForPosition(pos, totalDuration: dur) {
@@ -1256,7 +1678,60 @@ final class AppViewModel: ObservableObject {
                     )
                 }
             }
-            try? FileManager.default.removeItem(atPath: socketPath)
+            if !Task.isCancelled {
+                try? FileManager.default.removeItem(atPath: socketPath)
+            }
+        }
+    }
+
+    private func handlePlaybackClosed(socketPath: String, torrentHash: String) async {
+        guard activePlayback?.socketPath == socketPath else { return }
+        activePlayback = nil
+        if hasUnsavedProgress {
+            store.save(appState)
+            hasUnsavedProgress = false
+            lastDiskSaveAt = Date()
+        }
+        // после закрытия плеера сразу сбрасываем буфер и пиры этого торрента
+        if isServerReady {
+            try? await client.dropTorrent(hash: torrentHash)
+            AppLogger.shared.info("Буфер и пиры сброшены после закрытия IINA")
+        }
+        if appState.useDiskCache {
+            await clearTorrServerDiskCacheDir()
+        }
+        let hadPending = hasPendingCoreRestart
+        hasPendingCoreRestart = false
+        // при ленивом старте через короткую паузу усыпляем torrserver обратно в 0% cpu
+        if appState.lazyTorrServerStart {
+            if hadPending {
+                paramsAppliedNotice = true
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if activePlayback == nil && activePlayTask == nil && appState.lazyTorrServerStart {
+                stopServerForIdle()
+            }
+            return
+        }
+        // если пользователь успел поменять ядра, режим или буфер во время просмотра - применяем сейчас
+        let needsRestart = process.activeCpuCores != appState.cpuCoreLimit
+            || process.activeMode != appState.performanceMode
+            || abs(process.activeCacheSizeMB - appState.cacheSizeMB) >= 128
+        if isServerReady && (hadPending || needsRestart) {
+            await restartServerIfIdle()
+        } else if hadPending {
+            paramsAppliedNotice = true
+        }
+    }
+
+    private func saveProgressThrottled(forceDisk: Bool) {
+        let now = Date()
+        if forceDisk || now.timeIntervalSince(lastDiskSaveAt) >= 45 {
+            store.save(appState)
+            lastDiskSaveAt = now
+            hasUnsavedProgress = false
+        } else {
+            hasUnsavedProgress = true
         }
     }
 
@@ -1281,6 +1756,9 @@ final class AppViewModel: ObservableObject {
         let posInt = Int(position)
         let totalDur = duration ?? cachedDuration(hash: torrentHash, fileId: file.id)
         var prog = appState.progress[torrentHash] ?? TorrentProgress()
+
+        let prevEp = prog.lastEpisodeNumber
+        let prevCompleted = prog.watchedEpisodes.count
 
         prog.lastFileId = file.id
         prog.lastEpisodeNumber = currentEp
@@ -1317,10 +1795,16 @@ final class AppViewModel: ObservableObject {
             prog.fileStatuses[file.id] = .completed
         }
 
-        recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
+        let importantChange = (prevEp != currentEp) || (prog.watchedEpisodes.count != prevCompleted)
+        if importantChange {
+            recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
+        }
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
-        store.save(appState)
+        if importantChange {
+            rebuildTabCounts()
+        }
+        saveProgressThrottled(forceDisk: importantChange)
     }
 
     private func handleSingleFileLivePosition(
@@ -1333,6 +1817,8 @@ final class AppViewModel: ObservableObject {
     ) {
         let posInt = Int(position)
         var prog = appState.progress[torrentHash] ?? TorrentProgress()
+        let prevCompleted = prog.watchedFileIds.count
+
         prog.lastFileId = file.id
         prog.lastPositionSeconds = posInt
         prog.filePositions[file.id] = posInt
@@ -1350,10 +1836,16 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
+        let importantChange = (prog.watchedFileIds.count != prevCompleted)
+        if importantChange {
+            recalcTorrentCompletion(torrentHash: torrentHash, prog: &prog)
+        }
         prog.updatedAt = Date()
         appState.progress[torrentHash] = prog
-        store.save(appState)
+        if importantChange {
+            rebuildTabCounts()
+        }
+        saveProgressThrottled(forceDisk: importantChange)
     }
 
     func toggleWatched(torrentHash: String, fileId: Int) {
@@ -1392,23 +1884,171 @@ final class AppViewModel: ObservableObject {
         store.save(appState)
     }
 
-    func updateServerSettings(jacredUrl: String, cacheSizeMB: Int) async {
-        appState.jacredUrl = jacredUrl
-        appState.cacheSizeMB = cacheSizeMB
+    func updateServerSettings(jacredUrl: String, jacredMirrorUrl: String? = nil, cacheSizeMB: Int) async {
+        let clampedCache = RamBufferPolicy.clamped(cacheSizeMB)
+        appState.jacredUrl = jacredUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mirror = jacredMirrorUrl {
+            appState.jacredMirrorUrl = mirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        appState.cacheSizeMB = clampedCache
         store.save(appState)
         if isServerReady {
-            try? await client.configureRamCache(cacheSizeMB: cacheSizeMB, lightweightMode: appState.lightweightMode)
-            serverStatus = "TorrServer \(serverVersion ?? "") (RAM \(cacheSizeMB) МБ)"
+            try? await client.configureRamCache(
+                cacheSizeMB: clampedCache,
+                performanceMode: appState.performanceMode,
+                useDiskCache: appState.useDiskCache,
+                diskCachePath: torrServerDiskCacheDir.path,
+                downloadRateLimitMB: appState.downloadRateLimitMB
+            )
+            updateServerStatusLabel()
+            if clampedCache > process.activeCacheSizeMB + 128 {
+                await restartServerIfIdle()
+            }
         }
     }
 
-    func setLightweightMode(_ enabled: Bool) {
-        appState.lightweightMode = enabled
+    func setUseDiskCache(_ enabled: Bool) {
+        appState.useDiskCache = enabled
         store.save(appState)
-        AppLogger.shared.info("Легкий режим: \(enabled ? "включен" : "выключен")")
+        AppLogger.shared.info("Буфер TorrServer на диске: \(enabled ? "включен" : "выключен")")
+        if enabled {
+            try? FileManager.default.createDirectory(at: torrServerDiskCacheDir, withIntermediateDirectories: true)
+        } else {
+            Task { await clearTorrServerDiskCacheDir() }
+        }
+        if isServerReady {
+            updateServerStatusLabel()
+            Task {
+                try? await client.configureRamCache(
+                    cacheSizeMB: appState.cacheSizeMB,
+                    performanceMode: appState.performanceMode,
+                    useDiskCache: enabled,
+                    diskCachePath: torrServerDiskCacheDir.path,
+                    downloadRateLimitMB: appState.downloadRateLimitMB
+                )
+            }
+        }
+    }
+
+    func setAutoCheckUpdates(_ enabled: Bool) {
+        appState.autoCheckUpdates = enabled
+        store.save(appState)
+        AppLogger.shared.info("Автопроверка обновлений: \(enabled ? "включена" : "выключена")")
+    }
+
+    // выбор пресета: автоматически двигает ползунки ядер и скорости на значения пресета
+    func setPerformanceMode(_ mode: PerformanceMode) {
+        let targetCores = CpuCorePolicy.presetCores(for: mode)
+        let targetRate = DownloadRatePolicy.presetLimitMB(for: mode)
+        let changed = (appState.performanceMode != mode)
+            || appState.isManualCpuMode
+            || appState.isManualRateLimit
+            || (appState.cpuCoreLimit != targetCores)
+            || (appState.downloadRateLimitMB != targetRate)
+        guard changed else { return }
+
+        appState.performanceMode = mode
+        appState.lightweightMode = mode.isLowPower
+        appState.isManualCpuMode = false
+        appState.cpuCoreLimit = targetCores
+        appState.isManualRateLimit = false
+        appState.downloadRateLimitMB = targetRate
+        store.save(appState)
+        AppLogger.shared.info("Режим охлаждения: \(mode.title) (ядер: \(targetCores), лимит: \(DownloadRatePolicy.label(for: targetRate)))")
+
+        if isServerReady {
+            process.applyLiveQoS(mode: mode)
+            updateServerStatusLabel()
+            Task {
+                try? await client.configureRamCache(
+                    cacheSizeMB: appState.cacheSizeMB,
+                    performanceMode: mode,
+                    useDiskCache: appState.useDiskCache,
+                    diskCachePath: torrServerDiskCacheDir.path,
+                    downloadRateLimitMB: targetRate
+                )
+                if process.activeCpuCores != targetCores {
+                    await restartServerIfIdle()
+                } else {
+                    hasPendingCoreRestart = false
+                    paramsAppliedNotice = true
+                }
+            }
+        } else {
+            hasPendingCoreRestart = false
+            paramsAppliedNotice = true
+        }
+    }
+
+    // ручной выбор ядер ползунком: снимает выделение с кнопок и подбирает профиль по диапазону ядер
+    func setCpuCoreLimitManual(_ cores: Int) {
+        let clamped = CpuCorePolicy.clamped(cores)
+        let effectiveMode = CpuCorePolicy.effectiveMode(for: clamped)
+        appState.cpuCoreLimit = clamped
+        appState.isManualCpuMode = true
+        appState.performanceMode = effectiveMode
+        appState.lightweightMode = effectiveMode.isLowPower
+        store.save(appState)
+        AppLogger.shared.info("Ручная настройка CPU: \(clamped) из \(CpuCorePolicy.totalCores)")
+
+        if isServerReady {
+            process.applyLiveQoS(mode: effectiveMode)
+            updateServerStatusLabel()
+            Task {
+                try? await client.configureRamCache(
+                    cacheSizeMB: appState.cacheSizeMB,
+                    performanceMode: effectiveMode,
+                    useDiskCache: appState.useDiskCache,
+                    diskCachePath: torrServerDiskCacheDir.path,
+                    downloadRateLimitMB: appState.downloadRateLimitMB
+                )
+                if process.activeCpuCores != clamped {
+                    await restartServerIfIdle()
+                } else {
+                    hasPendingCoreRestart = false
+                    paramsAppliedNotice = true
+                }
+            }
+        } else {
+            hasPendingCoreRestart = false
+            paramsAppliedNotice = true
+        }
+    }
+
+    // ручная настройка лимита скорости канала (применяется сразу без перезапуска)
+    func setDownloadRateLimitManual(_ limitMB: Int) {
+        let normalized = limitMB <= 0 ? 0 : DownloadRatePolicy.clampedFinite(limitMB)
+        appState.downloadRateLimitMB = normalized
+        appState.isManualRateLimit = true
+        store.save(appState)
+        AppLogger.shared.info("Ручной лимит скорости: \(DownloadRatePolicy.label(for: normalized))")
+
         if isServerReady {
             Task {
-                try? await client.configureRamCache(cacheSizeMB: appState.cacheSizeMB, lightweightMode: enabled)
+                try? await client.configureRamCache(
+                    cacheSizeMB: appState.cacheSizeMB,
+                    performanceMode: appState.performanceMode,
+                    useDiskCache: appState.useDiskCache,
+                    diskCachePath: torrServerDiskCacheDir.path,
+                    downloadRateLimitMB: normalized
+                )
+            }
+        }
+    }
+
+    func setLazyTorrServerStart(_ enabled: Bool) {
+        appState.lazyTorrServerStart = enabled
+        store.save(appState)
+        AppLogger.shared.info("Ленивый старт TorrServer: \(enabled ? "включен" : "выключен")")
+        if enabled {
+            if isServerReady {
+                stopServerForIdle()
+            } else {
+                updateServerStatusLabel()
+            }
+        } else if !isServerReady {
+            Task {
+                _ = await ensureServerStarted()
             }
         }
     }
@@ -1419,36 +2059,44 @@ final class AppViewModel: ObservableObject {
         IconManager.apply(iconId: iconId, persistToBundle: true)
     }
 
-    // подсчет кэша приложения (включая локальные обложки, без пользовательских данных и истории)
+    // фоновый подсчет кэша приложения (без блокировки главного потока)
     func calculateAppCacheSize() {
-        let urlCacheBytes = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.alex.AnimeStream")
-        let diskBytes = cachesDir.map { directorySize(url: $0) } ?? 0
-        let postersBytes = PosterCache.shared.diskCacheSizeBytes()
-        let total = urlCacheBytes + diskBytes + postersBytes
-        cacheSizeText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        let bundleId = Bundle.main.bundleIdentifier ?? "local.alex.AnimeStream"
+        let diskCacheDir = torrServerDiskCacheDir
+        Task.detached(priority: .utility) { [weak self] in
+            let urlCacheBytes = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
+            let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent(bundleId)
+            let diskBytes = cachesDir.map { Self.directorySize(url: $0) } ?? 0
+            let postersBytes = PosterCache.shared.diskCacheSizeBytes()
+            let torrDiskBytes = Self.directorySize(url: diskCacheDir)
+            let total = urlCacheBytes + diskBytes + postersBytes + torrDiskBytes
+            let formatted = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            await MainActor.run { [weak self] in
+                self?.cacheSizeText = formatted
+            }
+        }
     }
 
-    // безопасная очистка кэша - обложки, HTTP-кэш и RAM-буфер чистятся, прогресс и библиотека сохраняются
+    // безопасная очистка кэша - обложки, HTTP-кэш, дисковый и RAM-буфер чистятся, прогресс сохраняется
     func clearAppCache() async {
         URLCache.shared.removeAllCachedResponses()
         PosterCache.shared.clearCache()
+        await clearTorrServerDiskCacheDir()
         if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.alex.AnimeStream") {
             try? FileManager.default.removeItem(at: cachesDir)
         }
-        // сбрасываем RAM-буфер активных торрентов в torrserver (база сохраняется)
         if isServerReady {
             for t in torrents {
                 try? await client.dropTorrent(hash: t.hash)
             }
         }
         calculateAppCacheSize()
-        AppLogger.shared.info("Кэш приложения и обложек очищен")
+        AppLogger.shared.info("Кэш приложения, буфера и обложек очищен")
     }
 
-    private func directorySize(url: URL) -> Int64 {
+    private nonisolated static func directorySize(url: URL) -> Int64 {
         guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else {
             return 0
         }
@@ -1510,6 +2158,7 @@ final class AppViewModel: ObservableObject {
             }
         }
         appState.cachedTorrents = torrents
+        rebuildTabCounts()
         store.save(appState)
         AppLogger.shared.info("Резервная копия импортирована")
     }

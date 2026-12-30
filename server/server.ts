@@ -60,6 +60,28 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 let managedTorrServer: ChildProcess | null = null;
 let managedTorrServerPort = 18095;
+
+// мягкая остановка torrserver с добиванием sigkill
+function stopManagedTorrServer(): void {
+  const child = managedTorrServer;
+  managedTorrServer = null;
+  if (!child || child.killed) return;
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  const timer = setTimeout(() => {
+    try {
+      if (!child.killed && child.exitCode === null) {
+        child.kill('SIGKILL');
+      }
+    } catch {
+      // процесс уже завершился
+    }
+  }, 2000);
+  timer.unref();
+}
 let cachedFfmpegPath: string | null | undefined;
 let cachedTorrServerBin: string | null | undefined;
 
@@ -932,13 +954,31 @@ function buildApp() {
     }
 
     try {
+      // проверяем, не слушает ли порт уже живой torrserver
+      try {
+        const probe = await fetchWithTimeout(`http://127.0.0.1:${safePort}/echo`, { method: 'GET' }, 1500);
+        if (probe.ok) {
+          managedTorrServerPort = safePort;
+          res.json({ ok: true, pid: managedTorrServer?.pid ?? null, port: safePort, url: `http://127.0.0.1:${safePort}` });
+          return;
+        }
+      } catch {
+        // порт свободен, запускаем новый экземпляр
+      }
+
       ensureDataDir();
+      const maxProcs = String(Math.max(1, Math.min(4, Math.floor((os.cpus().length || 2) / 2))));
       const child = spawn(
         binary,
-        ['--port', String(safePort), '--path', DATA_DIR, '--rdb', '--dontkill'],
+        ['--port', String(safePort), '--path', DATA_DIR, '--rdb'],
         {
           shell: false,
           stdio: 'ignore',
+          env: {
+            ...process.env,
+            GOMAXPROCS: process.env.GOMAXPROCS || maxProcs,
+            GOGC: process.env.GOGC || '50',
+          },
         }
       );
       managedTorrServer = child;
@@ -955,10 +995,7 @@ function buildApp() {
   });
 
   app.post('/api/torrserver/stop', (_req: Request, res: Response) => {
-    if (managedTorrServer && !managedTorrServer.killed) {
-      managedTorrServer.kill('SIGTERM');
-      managedTorrServer = null;
-    }
+    stopManagedTorrServer();
     res.json({ ok: true });
   });
 
@@ -1290,9 +1327,7 @@ rm -rf "$WORK"
 
       res.json({ ok: true, message: 'Обновление установлено, сервер перезапускается...' });
       setTimeout(() => {
-        if (managedTorrServer && !managedTorrServer.killed) {
-          managedTorrServer.kill('SIGTERM');
-        }
+        stopManagedTorrServer();
         process.exit(0);
       }, 450);
     } catch (err) {
@@ -1330,9 +1365,7 @@ async function main() {
   });
 
   const cleanup = () => {
-    if (managedTorrServer && !managedTorrServer.killed) {
-      managedTorrServer.kill('SIGTERM');
-    }
+    stopManagedTorrServer();
     server.close(() => process.exit(0));
   };
   process.on('SIGINT', cleanup);

@@ -202,6 +202,227 @@ enum LibraryTab: String, CaseIterable, Identifiable {
     }
 }
 
+// режим производительности и охлаждения
+enum PerformanceMode: String, Codable, CaseIterable, Identifiable {
+    case eco
+    case balanced
+    case full
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .eco: return "Минимум"
+        case .balanced: return "Стандарт"
+        case .full: return "Максимум"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .eco:
+            return "Минимальный нагрев: E-ядра, 8 соединений, лимит 8 МБ/с, без раздачи и uTP, легкий рендер IINA."
+        case .balanced:
+            return "Баланс температуры и скорости: 14 соединений, лимит 16 МБ/с, без раздачи и uTP, аппаратное декодирование."
+        case .full:
+            return "Полная скорость: 25 соединений, без лимита скорости, стандартный рендер IINA."
+        }
+    }
+
+    var isLowPower: Bool {
+        self != .full
+    }
+
+    var ipcPollIntervalSeconds: UInt64 {
+        switch self {
+        case .eco: return 12
+        case .balanced: return 8
+        case .full: return 6
+        }
+    }
+}
+
+// расчет системных и стандартных ядер cpu
+enum CpuCorePolicy {
+    static var totalCores: Int {
+        max(1, ProcessInfo.processInfo.processorCount)
+    }
+
+    static var minPresetCores: Int {
+        1
+    }
+
+    static var standardCores: Int {
+        switch totalCores {
+        case ...2: return 1
+        case 3...6: return 2
+        case 7...8: return 3
+        case 9...12: return 4
+        default: return min(6, max(4, totalCores / 2))
+        }
+    }
+
+    static var maxPresetCores: Int {
+        switch totalCores {
+        case ...2: return totalCores
+        case 3...4: return totalCores
+        case 5...6: return totalCores - 1
+        case 7...8: return 6
+        case 9...12: return totalCores - 2
+        default: return min(totalCores, max(6, (totalCores * 3) / 4))
+        }
+    }
+
+    static func presetCores(for mode: PerformanceMode) -> Int {
+        switch mode {
+        case .eco: return minPresetCores
+        case .balanced: return standardCores
+        case .full: return maxPresetCores
+        }
+    }
+
+    // подбор профиля охлаждения при ручном выборе ядер ползунком
+    static func effectiveMode(for cores: Int) -> PerformanceMode {
+        let c = clamped(cores)
+        if c <= max(1, standardCores - 1) { return .eco }
+        if c <= min(totalCores, standardCores + 1) { return .balanced }
+        return .full
+    }
+
+    static func clamped(_ value: Int) -> Int {
+        min(totalCores, max(1, value))
+    }
+
+    static func tierDescriptions() -> (low: String, mid: String, high: String) {
+        let total = totalCores
+        if total <= 2 {
+            return (
+                low: "1 ядро - минимальный нагрев, хватает для 1080p и аппаратного 4K.",
+                mid: "1 ядро - баланс температуры и скорости для этой системы.",
+                high: "\(total) ядра - максимум скорости, но выше нагрев."
+            )
+        }
+        let lowHi = max(1, min(2, standardCores - 1))
+        let midLo = max(lowHi + 1, standardCores)
+        let midHi = min(total, max(midLo, standardCores + 1))
+        let highLo = min(total, midHi + 1)
+
+        let lowLabel = lowHi == 1 ? "1 ядро" : "1-\(lowHi) ядра"
+        let midLabel = midLo == midHi ? "\(midLo) ядра" : "\(midLo)-\(midHi) ядра"
+        let highLabel = highLo == total ? "\(total) ядер" : "\(highLo)-\(total) ядер"
+
+        return (
+            low: "\(lowLabel) - минимум нагрева и тишина. Хватает для 1080p и аппаратного 4K, но тяжелые раздачи буферизуются чуть дольше.",
+            mid: "\(midLabel) - баланс температуры и скорости. Спокойно тянет 4K-торренты без кипятка.",
+            high: "\(highLabel) - максимум скорости буферизации и программного декодирования, но процессор заметно греется."
+        )
+    }
+}
+
+// расчет системной оперативной памяти и лимитов буфера torrserver
+enum RamBufferPolicy {
+    static let presetsMB: [Int] = [64, 128, 256, 512]
+    static let minBufferMB: Int = 64
+    static let stepMB: Int = 32
+    static let standardBufferMB: Int = 256
+
+    static var totalSystemRamGB: Int {
+        let bytes = ProcessInfo.processInfo.physicalMemory
+        let gb = Double(bytes) / 1_073_741_824.0
+        return max(4, Int(gb.rounded()))
+    }
+
+    // верхний предел буфера от общей озу системы (безопасно до 25% памяти, потолок 2048 мб)
+    static var maxBufferMB: Int {
+        let quarterMB = (totalSystemRamGB * 1024) / 4
+        let aligned = (quarterMB / stepMB) * stepMB
+        return min(2048, max(512, aligned))
+    }
+
+    static func clamped(_ valueMB: Int) -> Int {
+        let clampedVal = min(maxBufferMB, max(minBufferMB, valueMB))
+        let snapped = Int((Double(clampedVal) / Double(stepMB)).rounded()) * stepMB
+        return min(maxBufferMB, max(minBufferMB, snapped))
+    }
+
+    static func isPreset(_ valueMB: Int) -> Bool {
+        presetsMB.contains(valueMB)
+    }
+}
+
+// политика ручного и пресетного лимита скорости канала (мб/с, 0 = без лимита)
+enum DownloadRatePolicy {
+    static let minLimitMB: Int = 2
+    static let maxFiniteLimitMB: Int = 50
+    static let unlimitedSliderValue: Int = 52
+    static let stepMB: Int = 2
+
+    static func presetLimitMB(for mode: PerformanceMode) -> Int {
+        switch mode {
+        case .eco: return 8
+        case .balanced: return 16
+        case .full: return 0
+        }
+    }
+
+    static func sliderValue(for limitMB: Int) -> Double {
+        if limitMB <= 0 { return Double(unlimitedSliderValue) }
+        return Double(clampedFinite(limitMB))
+    }
+
+    static func limitMB(from sliderValue: Double) -> Int {
+        let rounded = Int(sliderValue.rounded())
+        if rounded >= unlimitedSliderValue { return 0 }
+        return clampedFinite(rounded)
+    }
+
+    static func clampedFinite(_ value: Int) -> Int {
+        let clamped = min(maxFiniteLimitMB, max(minLimitMB, value))
+        let snapped = Int((Double(clamped) / Double(stepMB)).rounded()) * stepMB
+        return min(maxFiniteLimitMB, max(minLimitMB, snapped))
+    }
+
+    static func label(for limitMB: Int) -> String {
+        limitMB <= 0 ? "Без лимита" : "\(limitMB) МБ/с"
+    }
+}
+
+// предкомпилированные регулярки и кэш парсинга серий
+private final class EpisodeRangeBox: NSObject {
+    let range: (Int, Int)?
+    init(_ range: (Int, Int)?) { self.range = range }
+}
+
+private final class VideoFilesBox: NSObject {
+    let files: [TorrentFileStat]
+    init(_ files: [TorrentFileStat]) { self.files = files }
+}
+
+private enum TorrentParseCache {
+    static let cleanRegex = try? NSRegularExpression(
+        pattern: #"(?i)\b(?:dv\d+(?:\.\d+)?|h\.?26[45]|x26[45]|av1|2160p|1080p|720p|4k|10-?bit|hdr\d*)\b"#
+    )
+    static let rangeRegex = try? NSRegularExpression(
+        pattern: #"(?:^|[\s\[\(\-_])(\d{1,4})\s*[-–]\s*(\d{1,4})(?:$|[\s\]\)\-_\.])"#
+    )
+    static let singleRegexes: [NSRegularExpression] = [
+        #"(?i)(?:s\d{1,2}e|ep?\.?\s*|серия\s*|episode\s*)(\d{1,4})"#,
+        #"(?:^|[\s\[\(\-_])(\d{1,4})(?:v\d)?(?:[\s\]\)\-_\.]|$)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    static let episodeRangeCache: NSCache<NSString, EpisodeRangeBox> = {
+        let c = NSCache<NSString, EpisodeRangeBox>()
+        c.countLimit = 4096
+        return c
+    }()
+
+    static let videoFilesCache: NSCache<NSString, VideoFilesBox> = {
+        let c = NSCache<NSString, VideoFilesBox>()
+        c.countLimit = 512
+        return c
+    }()
+}
+
 // файл внутри торрента
 struct TorrentFileStat: Codable, Identifiable, Hashable {
     let id: Int
@@ -221,40 +442,53 @@ struct TorrentFileStat: Codable, Identifiable, Hashable {
         ByteCountFormatter.string(fromByteCount: length, countStyle: .file)
     }
 
-    // диапазон серий (например 71-80 или одиночная серия)
+    // диапазон серий (например 71-80 или одиночная серия) с кэшем
     var episodeRange: (Int, Int)? {
-        let cleanName = fileName
-            .replacingOccurrences(of: #"(?i)\b(?:dv\d+(?:\.\d+)?|h\.?26[45]|x26[45]|av1|2160p|1080p|720p|4k|10-?bit|hdr\d*)\b"#, with: " ", options: .regularExpression)
-
-        // сначала проверяем диапазон вида 01-10, 71-80, 177-190
-        let rangePattern = #"(?:^|[\s\[\(\-_])(\d{1,4})\s*[-–]\s*(\d{1,4})(?:$|[\s\]\)\-_\.])"#
-        if let regex = try? NSRegularExpression(pattern: rangePattern),
-           let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
-           match.numberOfRanges > 2,
-           let r1 = Range(match.range(at: 1), in: cleanName),
-           let r2 = Range(match.range(at: 2), in: cleanName),
-           let start = Int(cleanName[r1]),
-           let end = Int(cleanName[r2]),
-           start < end, end < 1900 {
-            return (start, end)
+        let cacheKey = fileName as NSString
+        if let cached = TorrentParseCache.episodeRangeCache.object(forKey: cacheKey) {
+            return cached.range
         }
 
-        // одиночный номер серии
-        let singlePatterns = [
-            #"(?i)(?:s\d{1,2}e|ep?\.?\s*|серия\s*|episode\s*)(\d{1,4})"#,
-            #"(?:^|[\s\[\(\-_])(\d{1,4})(?:v\d)?(?:[\s\]\)\-_\.]|$)"#
-        ]
-        for pattern in singlePatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
-               match.numberOfRanges > 1,
-               let r = Range(match.range(at: 1), in: cleanName),
-               let num = Int(cleanName[r]),
-               num < 1900 {
-                return (num, num)
+        let parsed: (Int, Int)? = {
+            let nsName = fileName as NSString
+            let cleanName: String
+            if let cleanRegex = TorrentParseCache.cleanRegex {
+                cleanName = cleanRegex.stringByReplacingMatches(
+                    in: fileName,
+                    range: NSRange(location: 0, length: nsName.length),
+                    withTemplate: " "
+                )
+            } else {
+                cleanName = fileName
             }
-        }
-        return nil
+
+            // сначала проверяем диапазон вида 01-10, 71-80, 177-190
+            if let regex = TorrentParseCache.rangeRegex,
+               let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
+               match.numberOfRanges > 2,
+               let r1 = Range(match.range(at: 1), in: cleanName),
+               let r2 = Range(match.range(at: 2), in: cleanName),
+               let start = Int(cleanName[r1]),
+               let end = Int(cleanName[r2]),
+               start < end, end < 1900 {
+                return (start, end)
+            }
+
+            // одиночный номер серии
+            for regex in TorrentParseCache.singleRegexes {
+                if let match = regex.firstMatch(in: cleanName, range: NSRange(cleanName.startIndex..., in: cleanName)),
+                   match.numberOfRanges > 1,
+                   let r = Range(match.range(at: 1), in: cleanName),
+                   let num = Int(cleanName[r]),
+                   num < 1900 {
+                    return (num, num)
+                }
+            }
+            return nil
+        }()
+
+        TorrentParseCache.episodeRangeCache.setObject(EpisodeRangeBox(parsed), forKey: cacheKey)
+        return parsed
     }
 
     var episodeLabel: String? {
@@ -357,17 +591,28 @@ struct TorrentItem: Codable, Identifiable, Hashable {
     }
 
     var videoFiles: [TorrentFileStat] {
+        let statsCount = fileStats?.count ?? -1
+        let dataCount = data?.utf8.count ?? -1
+        let cacheKey = "\(hash)#\(statsCount)#\(dataCount)" as NSString
+        if let cached = TorrentParseCache.videoFilesCache.object(forKey: cacheKey) {
+            return cached.files
+        }
+
         var list = fileStats ?? []
         if list.isEmpty, let dataStr = data, let jsonData = dataStr.data(using: .utf8),
            let parsed = try? JSONDecoder().decode(TorrServerData.self, from: jsonData),
            let files = parsed.torrServer?.files {
             list = files
         }
-        return list
+        let sorted = list
             .filter { $0.isVideo }
             .sorted { a, b in
                 a.path.localizedStandardCompare(b.path) == .orderedAscending
             }
+        if !sorted.isEmpty {
+            TorrentParseCache.videoFilesCache.setObject(VideoFilesBox(sorted), forKey: cacheKey)
+        }
+        return sorted
     }
 
     var formattedTotalSize: String {
@@ -500,12 +745,21 @@ struct AppState: Codable {
     var fileDurations: [String: Double] = [:]
     var torrentPosters: [String: String] = [:]
     var jacredUrl: String = "https://jacred.xyz"
-    var cacheSizeMB: Int = 128
+    var jacredMirrorUrl: String = ""
+    var cacheSizeMB: Int = RamBufferPolicy.standardBufferMB
+    var useDiskCache: Bool = false
+    var autoCheckUpdates: Bool = true
     var selectedIconId: String = IconManager.defaultIconId
     var themeMode: AppThemeMode = .system
     var showAllTab: Bool = false
     var metadataProvider: MetadataProvider = .yummyanime
-    var lightweightMode: Bool = false
+    var lightweightMode: Bool = true
+    var performanceMode: PerformanceMode = .balanced
+    var cpuCoreLimit: Int = CpuCorePolicy.standardCores
+    var isManualCpuMode: Bool = false
+    var downloadRateLimitMB: Int = DownloadRatePolicy.presetLimitMB(for: .balanced)
+    var isManualRateLimit: Bool = false
+    var lazyTorrServerStart: Bool = true
     var activeWorkspace: AppWorkspace = .torrents
     var combineWorkspaces: Bool = false
     var sortOrder: LibrarySortOrder = .updatedAt
@@ -525,12 +779,42 @@ struct AppState: Codable {
         self.fileDurations = (try? c.decode([String: Double].self, forKey: .fileDurations)) ?? [:]
         self.torrentPosters = (try? c.decode([String: String].self, forKey: .torrentPosters)) ?? [:]
         self.jacredUrl = (try? c.decode(String.self, forKey: .jacredUrl)) ?? "https://jacred.xyz"
-        self.cacheSizeMB = (try? c.decode(Int.self, forKey: .cacheSizeMB)) ?? 128
+        self.jacredMirrorUrl = (try? c.decode(String.self, forKey: .jacredMirrorUrl)) ?? ""
+        let decodedCache = (try? c.decode(Int.self, forKey: .cacheSizeMB)) ?? RamBufferPolicy.standardBufferMB
+        self.cacheSizeMB = RamBufferPolicy.clamped(decodedCache)
+        self.useDiskCache = (try? c.decode(Bool.self, forKey: .useDiskCache)) ?? false
+        self.autoCheckUpdates = (try? c.decode(Bool.self, forKey: .autoCheckUpdates)) ?? true
         self.selectedIconId = (try? c.decode(String.self, forKey: .selectedIconId)) ?? IconManager.defaultIconId
         self.themeMode = (try? c.decode(AppThemeMode.self, forKey: .themeMode)) ?? .system
         self.showAllTab = (try? c.decode(Bool.self, forKey: .showAllTab)) ?? false
         self.metadataProvider = (try? c.decode(MetadataProvider.self, forKey: .metadataProvider)) ?? .yummyanime
-        self.lightweightMode = (try? c.decode(Bool.self, forKey: .lightweightMode)) ?? false
+        let decodedLight = (try? c.decode(Bool.self, forKey: .lightweightMode)) ?? true
+        if let decodedMode = try? c.decode(PerformanceMode.self, forKey: .performanceMode) {
+            self.performanceMode = decodedMode
+            self.lightweightMode = decodedMode.isLowPower
+        } else {
+            self.performanceMode = decodedLight ? .eco : .balanced
+            self.lightweightMode = self.performanceMode.isLowPower
+        }
+        let decodedCores = (try? c.decode(Int.self, forKey: .cpuCoreLimit)) ?? CpuCorePolicy.presetCores(for: self.performanceMode)
+        self.cpuCoreLimit = CpuCorePolicy.clamped(decodedCores)
+        if let decodedManual = try? c.decode(Bool.self, forKey: .isManualCpuMode) {
+            self.isManualCpuMode = decodedManual
+        } else {
+            self.isManualCpuMode = (self.cpuCoreLimit != CpuCorePolicy.presetCores(for: self.performanceMode))
+        }
+        let defaultRate = DownloadRatePolicy.presetLimitMB(for: self.performanceMode)
+        if let decodedRate = try? c.decode(Int.self, forKey: .downloadRateLimitMB) {
+            self.downloadRateLimitMB = decodedRate <= 0 ? 0 : DownloadRatePolicy.clampedFinite(decodedRate)
+        } else {
+            self.downloadRateLimitMB = defaultRate
+        }
+        if let decodedManualRate = try? c.decode(Bool.self, forKey: .isManualRateLimit) {
+            self.isManualRateLimit = decodedManualRate
+        } else {
+            self.isManualRateLimit = (self.downloadRateLimitMB != defaultRate)
+        }
+        self.lazyTorrServerStart = (try? c.decode(Bool.self, forKey: .lazyTorrServerStart)) ?? true
         self.activeWorkspace = (try? c.decode(AppWorkspace.self, forKey: .activeWorkspace)) ?? .torrents
         self.combineWorkspaces = (try? c.decode(Bool.self, forKey: .combineWorkspaces)) ?? false
         self.sortOrder = (try? c.decode(LibrarySortOrder.self, forKey: .sortOrder)) ?? .updatedAt

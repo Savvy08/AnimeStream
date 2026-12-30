@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 
 // описание доступной иконки приложения
 struct AppIconOption: Identifiable, Hashable {
@@ -8,35 +9,31 @@ struct AppIconOption: Identifiable, Hashable {
     let category: String
 }
 
-// кэшируемый загрузчик иконок (без лагов при скролле настроек)
+// кэшируемый загрузчик иконок через cgimagesource (минимальный расход ram)
 enum IconManager {
     static let defaultIconId = "light_ice_flat"
 
     private static var thumbnailCache: [String: NSImage] = [:]
 
     static let allOptions: [AppIconOption] = [
+        AppIconOption(id: "light_ice_flat", title: "Лед и сапфир", category: "Обычные"),
+        AppIconOption(id: "gen_minimal_1", title: "Обсидиан", category: "Обычные"),
+        AppIconOption(id: "gen_minimal_2", title: "Кармин", category: "Обычные"),
+
         AppIconOption(id: "user_5", title: "Катана A", category: "Подборка"),
         AppIconOption(id: "user_4", title: "Кицунэ", category: "Подборка"),
         AppIconOption(id: "user_2", title: "Сакура и луна", category: "Подборка"),
         AppIconOption(id: "user_1", title: "Аниме 1", category: "Подборка"),
         AppIconOption(id: "user_3", title: "Аниме 2", category: "Подборка"),
-
-        AppIconOption(id: "light_ice_flat", title: "Лед и сапфир", category: "Обычные"),
-        AppIconOption(id: "gen_minimal_1", title: "Обсидиан", category: "Обычные"),
-        AppIconOption(id: "gen_minimal_2", title: "Кармин", category: "Обычные"),
-
-        AppIconOption(id: "gen_anime_1", title: "Тории и луна", category: "Аниме"),
-        AppIconOption(id: "gen_anime_2", title: "Киберпанк", category: "Аниме"),
-
-        AppIconOption(id: "gen_girl_1", title: "Серебро", category: "Аниме-девушки"),
-        AppIconOption(id: "gen_girl_2", title: "Сапфир", category: "Аниме-девушки")
+        AppIconOption(id: "gen_anime_1", title: "Тории и луна", category: "Подборка"),
+        AppIconOption(id: "gen_anime_2", title: "Киберпанк", category: "Подборка"),
+        AppIconOption(id: "gen_girl_1", title: "Серебро", category: "Подборка"),
+        AppIconOption(id: "gen_girl_2", title: "Сапфир", category: "Подборка")
     ]
 
     static let categories: [String] = [
         "Обычные",
-        "Подборка",
-        "Аниме",
-        "Аниме-девушки"
+        "Подборка"
     ]
 
     static func imageURL(for iconId: String) -> URL? {
@@ -59,18 +56,27 @@ enum IconManager {
         return NSImage(contentsOf: url)
     }
 
-    // легкое кэшированное превью 112x112 для плавного скролла
+    // легкое кэшированное превью 96x96 через imageio без полной распаковки 1024px в ram
     static func thumbnail(for iconId: String) -> NSImage? {
         if let cached = thumbnailCache[iconId] {
             return cached
         }
-        guard let full = loadFullImage(for: iconId) else { return nil }
-        let targetSize = NSSize(width: 112, height: 112)
-        let thumb = NSImage(size: targetSize)
-        thumb.lockFocus()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        full.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1.0)
-        thumb.unlockFocus()
+        guard let url = imageURL(for: iconId) else { return nil }
+
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return nil
+        }
+        let thumb = NSImage(cgImage: cgImage, size: NSSize(width: 48, height: 48))
         thumbnailCache[iconId] = thumb
         return thumb
     }

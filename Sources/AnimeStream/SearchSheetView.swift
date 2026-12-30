@@ -108,7 +108,7 @@ struct SearchInlineView: View {
                                     Image(systemName: vm.isSearching ? "magnifyingglass" : "tray")
                                         .font(.title2)
                                         .foregroundStyle(.secondary)
-                                    Text(vm.isSearching ? "Ищу раздачи на NNM-Club, Rutor и Nyaa..." : "Введи название аниме сверху или добавь magnet / .torrent ниже")
+                                    Text(vm.isSearching ? "Ищу раздачи на NNM-Club, JacRed и Nyaa..." : "Введи название аниме сверху или добавь magnet / .torrent ниже")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -175,7 +175,7 @@ struct SearchInlineView: View {
                                     }
                                 }
                                 .buttonStyle(AppButtonStyle(variant: .primary, compact: true))
-                                .disabled(vm.magnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.isServerReady)
+                                .disabled(vm.magnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isServerStarting)
 
                                 Button {
                                     showFileImporter = true
@@ -183,7 +183,7 @@ struct SearchInlineView: View {
                                     Label("Выбрать .torrent", systemImage: "doc.badge.plus")
                                 }
                                 .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
-                                .disabled(!vm.isServerReady)
+                                .disabled(vm.isServerStarting)
                             }
                         }
                         .padding(14)

@@ -32,7 +32,20 @@ final class ProgressStore {
                 }
             }
             self?.pendingWorkItem = work
-            self?.queue.asyncAfter(deadline: .now() + 0.15, execute: work)
+            self?.queue.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+    }
+
+    // синхронная запись перед выходом из приложения
+    func saveImmediately(_ state: AppState) {
+        let url = fileURL
+        queue.sync {
+            pendingWorkItem?.cancel()
+            pendingWorkItem = nil
+            let encoder = JSONEncoder()
+            if let data = try? encoder.encode(state) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 }

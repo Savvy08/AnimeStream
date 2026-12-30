@@ -165,6 +165,128 @@ struct AppSegmentedControl<T: Hashable & Identifiable>: View {
     }
 }
 
+// сегмент-переключатель с возможностью снятия выделения (для ручного режима)
+struct AppOptionalSegmentedControl<T: Hashable & Identifiable>: View {
+    let options: [T]
+    let selection: T?
+    let title: (T) -> String
+    let onSelect: (T) -> Void
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(options) { item in
+                let active = (selection == item)
+                Button {
+                    onSelect(item)
+                } label: {
+                    Text(title(item))
+                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(active ? Color.accentColor.opacity(0.18) : Color.clear)
+                        .foregroundStyle(active ? Color.accentColor : .secondary)
+                        .cornerRadius(7)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(active ? Color.accentColor.opacity(0.42) : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(AppPalette.input)
+        .cornerRadius(9)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(AppPalette.border, lineWidth: 1))
+        .animation(AppPalette.animationsEnabled ? .easeInOut(duration: 0.16) : nil, value: selection)
+    }
+}
+
+// современный кастомный ползунок в единой палитре (без системной расчески рисок)
+struct AppSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    var tint: Color = .accentColor
+    var onCommit: ((Double) -> Void)? = nil
+
+    @State private var isDragging: Bool = false
+    @State private var isHovering: Bool = false
+
+    private var progress: Double {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return min(1, max(0, (value - range.lowerBound) / span))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let thumbSize: CGFloat = isDragging ? 17 : (isHovering ? 16 : 15)
+            let usable = max(1, width - thumbSize)
+            let thumbX = usable * progress
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(AppPalette.input)
+                    .frame(height: 6)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppPalette.border, lineWidth: 1)
+                    )
+
+                Capsule()
+                    .fill(tint)
+                    .frame(width: max(6, thumbX + thumbSize / 2), height: 6)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .overlay(
+                        Circle()
+                            .stroke(tint.opacity(0.9), lineWidth: 2)
+                    )
+                    .shadow(color: Color.black.opacity(0.28), radius: isDragging ? 4 : 2, y: 1)
+                    .offset(x: thumbX)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                isHovering = hovering
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        isDragging = true
+                        let ratio = min(1, max(0, (gesture.location.x - thumbSize / 2) / usable))
+                        let raw = range.lowerBound + ratio * (range.upperBound - range.lowerBound)
+                        value = snapped(raw)
+                    }
+                    .onEnded { gesture in
+                        let ratio = min(1, max(0, (gesture.location.x - thumbSize / 2) / usable))
+                        let raw = range.lowerBound + ratio * (range.upperBound - range.lowerBound)
+                        let finalValue = snapped(raw)
+                        value = finalValue
+                        isDragging = false
+                        onCommit?(finalValue)
+                    }
+            )
+        }
+        .frame(height: 22)
+    }
+
+    private func snapped(_ raw: Double) -> Double {
+        guard step > 0 else { return min(range.upperBound, max(range.lowerBound, raw)) }
+        let steps = ((raw - range.lowerBound) / step).rounded()
+        let v = range.lowerBound + steps * step
+        return min(range.upperBound, max(range.lowerBound, v))
+    }
+}
+
 // единое поле ввода в нашей палитре
 struct AppTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {

@@ -12,12 +12,15 @@ struct MacUpdateInfo: Equatable {
 // проверка и обновление приложения из github releases
 @MainActor
 final class AppUpdater: ObservableObject {
+    static let shared = AppUpdater()
+
     @Published var isChecking = false
     @Published var isDownloading = false
     @Published var progress: Double = 0
     @Published var available: MacUpdateInfo?
     @Published var statusMessage: String?
 
+    private var didAutoCheck = false
     private static let latestURL = URL(string: "https://api.github.com/repos/Savvy08/AnimeStream/releases/latest")!
     private static let allowedPrefix = "https://github.com/Savvy08/AnimeStream/releases/download/"
 
@@ -25,10 +28,19 @@ final class AppUpdater: ObservableObject {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
     }
 
-    func checkForUpdates() async {
+    // тихая автоматическая проверка один раз при старте без лишних сообщений при актуальной версии
+    func checkForUpdatesSilently() async {
+        guard !didAutoCheck, !isChecking, !isDownloading else { return }
+        didAutoCheck = true
+        await checkForUpdates(silentIfUpToDate: true)
+    }
+
+    func checkForUpdates(silentIfUpToDate: Bool = false) async {
         guard !isChecking && !isDownloading else { return }
         isChecking = true
-        statusMessage = nil
+        if !silentIfUpToDate {
+            statusMessage = nil
+        }
         defer { isChecking = false }
 
         do {
@@ -37,14 +49,18 @@ final class AppUpdater: ObservableObject {
             req.setValue("AnimeStream-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                statusMessage = "Ошибка GitHub: HTTP \(code)"
+                if !silentIfUpToDate {
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    statusMessage = "Ошибка GitHub: HTTP \(code)"
+                }
                 return
             }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let tag = json["tag_name"] as? String,
                   let assets = json["assets"] as? [[String: Any]] else {
-                statusMessage = "Некорректный ответ GitHub"
+                if !silentIfUpToDate {
+                    statusMessage = "Некорректный ответ GitHub"
+                }
                 return
             }
             let remoteVersion = tag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,7 +68,9 @@ final class AppUpdater: ObservableObject {
 
             guard Self.isNewer(remoteVersion, than: currentVersion) else {
                 available = nil
-                statusMessage = "У вас последняя версия"
+                if !silentIfUpToDate {
+                    statusMessage = "У вас последняя версия"
+                }
                 return
             }
 
@@ -68,7 +86,9 @@ final class AppUpdater: ObservableObject {
                   let rawURL = item["browser_download_url"] as? String,
                   let url = URL(string: rawURL) else {
                 available = nil
-                statusMessage = "В релизе v\(remoteVersion) нет архива macOS"
+                if !silentIfUpToDate {
+                    statusMessage = "В релизе v\(remoteVersion) нет архива macOS"
+                }
                 return
             }
 
@@ -81,8 +101,11 @@ final class AppUpdater: ObservableObject {
                 sizeBytes: size
             )
             statusMessage = "Доступна версия \(remoteVersion)"
+            AppLogger.shared.info("Найдено обновление macOS: v\(remoteVersion)")
         } catch {
-            statusMessage = "Ошибка проверки: \(error.localizedDescription)"
+            if !silentIfUpToDate {
+                statusMessage = "Ошибка проверки: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -170,6 +193,7 @@ final class AppUpdater: ObservableObject {
             while kill -0 "$PID" 2>/dev/null; do
               sleep 0.2
             done
+            sleep 0.5
             rm -rf "$DST" && mv "$SRC" "$DST" && xattr -cr "$DST" && open "$DST"
             rm -rf "$WORK"
             """

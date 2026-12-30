@@ -1,11 +1,14 @@
+import Darwin
 import Foundation
 
 // клиент http api torrserver и внешнего поиска
-final class TorrServerClient {
+final class TorrServerClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
     private let fastSession: URLSession
     private let preloadSession: URLSession
+    private let probeLock = NSLock()
+    private var activeProbes: [Process] = []
 
     init(port: Int = 18095) {
         self.baseURL = URL(string: "http://127.0.0.1:\(port)")!
@@ -20,9 +23,16 @@ final class TorrServerClient {
         self.fastSession = URLSession(configuration: fastCfg)
 
         let preCfg = URLSessionConfiguration.default
-        preCfg.timeoutIntervalForRequest = 14.0
-        preCfg.timeoutIntervalForResource = 18.0
+        preCfg.timeoutIntervalForRequest = 8.0
+        preCfg.timeoutIntervalForResource = 10.0
         self.preloadSession = URLSession(configuration: preCfg)
+    }
+
+    // освобождение сетевых сессий при выходе из приложения
+    func shutdownSessions() {
+        session.invalidateAndCancel()
+        fastSession.invalidateAndCancel()
+        preloadSession.invalidateAndCancel()
     }
 
     // добавление рабочих http и udp трекеров к magnet-ссылке
@@ -71,8 +81,14 @@ final class TorrServerClient {
         return nil
     }
 
-    // настройка кэша в ram, лимита соединений и встроенного поиска
-    func configureRamCache(cacheSizeMB: Int, lightweightMode: Bool = false) async throws {
+    // настройка буфера (ram или диск), скорости канала и профиля охлаждения без rutor-индексатора
+    func configureRamCache(
+        cacheSizeMB: Int,
+        performanceMode: PerformanceMode = .balanced,
+        useDiskCache: Bool = false,
+        diskCachePath: String = "",
+        downloadRateLimitMB: Int? = nil
+    ) async throws {
         let url = baseURL.appendingPathComponent("settings")
         var getReq = URLRequest(url: url)
         getReq.httpMethod = "POST"
@@ -85,12 +101,50 @@ final class TorrServerClient {
         }
 
         sets["CacheSize"] = cacheSizeMB * 1024 * 1024
-        sets["UseDisk"] = false
+        sets["UseDisk"] = useDiskCache
+        sets["TorrentsSavePath"] = useDiskCache ? diskCachePath : ""
         sets["RemoveCacheOnDrop"] = true
-        sets["EnableRutorSearch"] = true
-        sets["PreloadCache"] = lightweightMode ? 35 : 50
-        sets["ReaderReadAHead"] = lightweightMode ? 80 : 95
-        sets["ConnectionsLimit"] = lightweightMode ? 12 : 25
+        sets["ResponsiveMode"] = true
+        sets["EnableRutorSearch"] = false
+        sets["EnableTorznabSearch"] = false
+        sets["EnableDLNA"] = false
+        sets["EnableDebug"] = false
+        sets["EnableIPv6"] = false
+        sets["EnableLPD"] = false
+        sets["EnableBonjour"] = false
+
+        let resolvedRateMB = downloadRateLimitMB ?? DownloadRatePolicy.presetLimitMB(for: performanceMode)
+        let rateLimitKB = resolvedRateMB <= 0 ? 0 : (resolvedRateMB * 1024)
+
+        switch performanceMode {
+        case .eco:
+            sets["PreloadCache"] = 15
+            sets["ReaderReadAHead"] = 60
+            sets["ConnectionsLimit"] = 8
+            sets["DownloadRateLimit"] = rateLimitKB
+            sets["DisableUpload"] = true
+            sets["DisableUTP"] = true
+            sets["DisableUPNP"] = true
+            sets["TorrentDisconnectTimeout"] = 15
+        case .balanced:
+            sets["PreloadCache"] = 25
+            sets["ReaderReadAHead"] = 75
+            sets["ConnectionsLimit"] = 14
+            sets["DownloadRateLimit"] = rateLimitKB
+            sets["DisableUpload"] = true
+            sets["DisableUTP"] = true
+            sets["DisableUPNP"] = true
+            sets["TorrentDisconnectTimeout"] = 20
+        case .full:
+            sets["PreloadCache"] = 50
+            sets["ReaderReadAHead"] = 95
+            sets["ConnectionsLimit"] = 25
+            sets["DownloadRateLimit"] = rateLimitKB
+            sets["DisableUpload"] = false
+            sets["DisableUTP"] = false
+            sets["DisableUPNP"] = false
+            sets["TorrentDisconnectTimeout"] = 30
+        }
 
         let payload: [String: Any] = ["action": "set", "sets": sets]
         var setReq = URLRequest(url: url)
@@ -394,6 +448,23 @@ final class TorrServerClient {
         return out
     }
 
+    // завершение всех запущенных процессов ffprobe при выходе
+    func cancelAllProbes() {
+        probeLock.lock()
+        let procs = activeProbes
+        activeProbes.removeAll()
+        probeLock.unlock()
+
+        for proc in procs where proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            usleep(100_000)
+            if proc.isRunning {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
     // измерение длительности файла через локальный ffprobe (кэшируется один раз)
     func probeDurationSeconds(hash: String, fileId: Int) async -> Double? {
         let paths = ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"]
@@ -402,7 +473,7 @@ final class TorrServerClient {
         }
         let url = baseURL.appendingPathComponent("play/\(hash)/\(fileId)").absoluteString
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: ffprobePath)
                 proc.arguments = [
@@ -416,10 +487,19 @@ final class TorrServerClient {
                 proc.standardError = FileHandle.nullDevice
                 do {
                     try proc.run()
+                    self?.probeLock.lock()
+                    self?.activeProbes.append(proc)
+                    self?.probeLock.unlock()
+
                     let timer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
                     DispatchQueue.global().asyncAfter(deadline: .now() + 14, execute: timer)
                     proc.waitUntilExit()
                     timer.cancel()
+
+                    self?.probeLock.lock()
+                    self?.activeProbes.removeAll { $0 === proc }
+                    self?.probeLock.unlock()
+
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     continuation.resume(returning: Double(str))

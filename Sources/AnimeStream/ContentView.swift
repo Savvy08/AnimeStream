@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 // главное окно приложения
 struct ContentView: View {
     @ObservedObject var vm: AppViewModel
+    @ObservedObject private var updater = AppUpdater.shared
     @State private var episodeFilter: String = ""
     @State private var customMinuteText: String = ""
     @State private var isDropTargeted: Bool = false
@@ -285,15 +286,23 @@ struct ContentView: View {
                 Button {
                     vm.detailSection = (vm.detailSection == .settings) ? (vm.selectedTorrent != nil ? .torrent : .home) : .settings
                 } label: {
-                    Image(systemName: vm.detailSection == .settings ? "gearshape.fill" : "gearshape")
-                        .font(.system(size: 14))
-                        .foregroundStyle(vm.detailSection == .settings ? Color.accentColor : .secondary)
-                        .frame(width: 30, height: 30)
-                        .background(vm.detailSection == .settings ? Color.accentColor.opacity(0.14) : Color.clear)
-                        .cornerRadius(8)
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: vm.detailSection == .settings ? "gearshape.fill" : "gearshape")
+                            .font(.system(size: 14))
+                            .foregroundStyle(vm.detailSection == .settings ? Color.accentColor : .secondary)
+                            .frame(width: 30, height: 30)
+                        if updater.available != nil {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 7, height: 7)
+                                .offset(x: -4, y: 4)
+                        }
+                    }
+                    .background(vm.detailSection == .settings ? Color.accentColor.opacity(0.14) : Color.clear)
+                    .cornerRadius(8)
                 }
                 .buttonStyle(.plain)
-                .help("Настройки")
+                .help(updater.available.map { "Настройки (доступно обновление v\($0.version))" } ?? "Настройки")
 
                 Button {
                     Task { await vm.refreshTorrents(forceFetchSelected: true) }
@@ -305,7 +314,7 @@ struct ContentView: View {
                         .cornerRadius(8)
                 }
                 .buttonStyle(.plain)
-                .disabled(!vm.isServerReady)
+                .disabled(vm.isServerStarting)
                 .help("Обновить список раздач")
 
                 if !vm.appState.combineWorkspaces {
@@ -323,7 +332,7 @@ struct ContentView: View {
             Divider()
             HStack(spacing: 6) {
                 Circle()
-                    .fill(vm.isServerReady ? Color.green : Color.orange)
+                    .fill(vm.isServerReady ? Color.green : (vm.appState.lazyTorrServerStart && !vm.isServerStarting ? Color.blue : Color.orange))
                     .frame(width: 7, height: 7)
                 Text(vm.serverStatus)
                     .font(.caption2)
@@ -1358,7 +1367,7 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(AppButtonStyle(variant: .secondary, compact: true))
-                    .disabled(isProbing || !vm.isServerReady)
+                    .disabled(isProbing || vm.isServerStarting)
                 }
 
                 Menu {

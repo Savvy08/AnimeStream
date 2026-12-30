@@ -1,11 +1,12 @@
 import AppKit
 import Foundation
 
-// локальное логирование приложения с автоочисткой и экспортом
-final class AppLogger {
+// локальное логирование приложения с фоновой записью на диск и автоочисткой
+final class AppLogger: @unchecked Sendable {
     static let shared = AppLogger()
 
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "animestream.logger.io", qos: .utility)
     private let fileURL: URL
     private let maxLines = 800
     private let maxFileBytes: UInt64 = 512 * 1024
@@ -32,7 +33,10 @@ final class AppLogger {
         if loaded.count > maxLines {
             loaded = Array(loaded.suffix(maxLines / 2))
             let trimmed = loaded.joined(separator: "\n") + "\n"
-            try? trimmed.data(using: .utf8)?.write(to: fileURL, options: .atomic)
+            let url = fileURL
+            ioQueue.async {
+                try? trimmed.data(using: .utf8)?.write(to: url, options: .atomic)
+            }
         }
         lines = loaded
     }
@@ -51,39 +55,52 @@ final class AppLogger {
 
     private func append(level: String, message: String) {
         lock.lock()
-        defer { lock.unlock() }
-
         let ts = timeFormatter.string(from: Date())
         let line = "[\(ts)] [\(level)] \(message)"
         lines.append(line)
 
+        let trimmedSnapshot: [String]?
         if lines.count > maxLines {
             lines = Array(lines.suffix(maxLines / 2))
-            rewriteFileLocked()
-            return
-        }
-
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
-           let size = attrs[.size] as? UInt64, size > maxFileBytes {
-            lines = Array(lines.suffix(maxLines / 2))
-            rewriteFileLocked()
-            return
-        }
-
-        let entry = (line + "\n").data(using: .utf8)!
-        if FileManager.default.fileExists(atPath: fileURL.path),
-           let handle = try? FileHandle(forWritingTo: fileURL) {
-            handle.seekToEndOfFile()
-            handle.write(entry)
-            try? handle.close()
+            trimmedSnapshot = lines
         } else {
-            try? entry.write(to: fileURL, options: .atomic)
+            trimmedSnapshot = nil
+        }
+        lock.unlock()
+
+        let url = fileURL
+        let maxBytes = maxFileBytes
+        ioQueue.async {
+            if let snapshot = trimmedSnapshot {
+                let text = snapshot.joined(separator: "\n") + (snapshot.isEmpty ? "" : "\n")
+                try? text.data(using: .utf8)?.write(to: url, options: .atomic)
+                return
+            }
+
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? UInt64, size > maxBytes {
+                let snapshot = self.currentLinesSnapshot()
+                let text = snapshot.joined(separator: "\n") + (snapshot.isEmpty ? "" : "\n")
+                try? text.data(using: .utf8)?.write(to: url, options: .atomic)
+                return
+            }
+
+            guard let entry = (line + "\n").data(using: .utf8) else { return }
+            if FileManager.default.fileExists(atPath: url.path),
+               let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(entry)
+                try? handle.close()
+            } else {
+                try? entry.write(to: url, options: .atomic)
+            }
         }
     }
 
-    private func rewriteFileLocked() {
-        let text = lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
-        try? text.data(using: .utf8)?.write(to: fileURL, options: .atomic)
+    private func currentLinesSnapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines
     }
 
     func allText() -> String {
@@ -101,9 +118,12 @@ final class AppLogger {
 
     func clear() {
         lock.lock()
-        defer { lock.unlock() }
         lines.removeAll()
-        try? "".data(using: .utf8)?.write(to: fileURL, options: .atomic)
+        lock.unlock()
+        let url = fileURL
+        ioQueue.async {
+            try? "".data(using: .utf8)?.write(to: url, options: .atomic)
+        }
     }
 
     @MainActor

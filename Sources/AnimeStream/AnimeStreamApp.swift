@@ -1,8 +1,53 @@
 import AppKit
+import Darwin
 import SwiftUI
+
+// делегат приложения: выход при закрытии окна, запрет дублей и чистая остановка процессов
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onShutdown: (() -> Void)?
+    private var signalSources: [DispatchSourceSignal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // не позволяем запускать второй экземпляр приложения
+        if let bundleId = Bundle.main.bundleIdentifier {
+            let myPid = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                .filter { $0.processIdentifier != myPid }
+            if let existing = others.first {
+                existing.activate(options: [.activateIgnoringOtherApps])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        // перехват системных сигналов для гарантированной остановки torrserver
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                Task { @MainActor in
+                    self?.onShutdown?()
+                    NSApp.terminate(nil)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onShutdown?()
+    }
+}
 
 @main
 struct AnimeStreamApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var vm = AppViewModel()
 
     init() {
@@ -13,11 +58,14 @@ struct AnimeStreamApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        Window("AnimeStream", id: "main") {
             ContentView(vm: vm)
                 .task {
+                    appDelegate.onShutdown = { [weak vm] in
+                        vm?.shutdown()
+                    }
                     configureWindows()
-                    await vm.startServer()
+                    await vm.handleAppLaunch()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
                     configureWindows()

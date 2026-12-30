@@ -79,6 +79,25 @@ final class MpvIPCClient {
         _ = sendCommand(["seek", seconds, "absolute"])
     }
 
+    func setProperty(_ name: String, value: Any) {
+        _ = sendCommand(["set_property", name, value])
+    }
+
+    @discardableResult
+    func loadFile(url: String) -> Bool {
+        guard let resp = sendCommand(["loadfile", url, "replace"]) else { return false }
+        return (resp["error"] as? String) == "success"
+    }
+
+    func quit() {
+        _ = sendCommand(["quit"])
+    }
+
+    func isAlive() -> Bool {
+        guard isSocketPresent else { return false }
+        return sendCommand(["get_property", "pid"]) != nil
+    }
+
     var isSocketPresent: Bool {
         FileManager.default.fileExists(atPath: socketPath)
     }
