@@ -43,3 +43,5 @@
 - В `android/app/src/main/java/com/example/ui/screens/SearchScreen.kt` убрано упоминание `AI Studio` и длинное тире; настроен постоянный ключ подписи APK в GitHub Secrets (`ANDROID_KEYSTORE_*`) для обновлений поверх без потери данных.
 - Во все 3 клиента (Android `AppUpdater.kt` + `FileProvider`, macOS `AppUpdater.swift` с заменой `.app` после выхода, Web/Server `/api/update/check` и `/api/update/apply` с заменой бинарника и `dist/` без удаления `data/state.json`) добавлено обновление из GitHub Releases.
 - Обновлены `build-android.yml`, `build-server.yml`, `build_app.sh`, `README.md` и `android/README.md` под единый релиз `v1.2.0`.
+- В `task.md` добавлена задача на переименование проекта в `AnimV`.
+- В `README.md` добавлена иконка «Лед и сапфир» и название по центру; оформлены скриншоты macOS и добавлен оформленный скриншот Android (`docs/screenshots/android.png`, обрезан статус-бар).

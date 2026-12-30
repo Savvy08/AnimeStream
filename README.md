@@ -1,10 +1,20 @@
-# AnimeStream
+<p align="center">
+  <img src="docs/icons/app-icon.png" width="104" alt="AnimeStream" />
+</p>
 
-Потоковый просмотр аниме в 4K через торренты и онлайн-просмотр через YummyAnime в одном окне: нативный клиент для macOS, Android-приложение и кроссплатформенный веб-сервер.
+<h1 align="center">AnimeStream</h1>
 
 <p align="center">
-  <img src="docs/screenshots/torrents.png" width="49%" alt="Пространство Торренты" />
-  <img src="docs/screenshots/yummyanime.png" width="49%" alt="Пространство YummyAnime" />
+  Потоковый просмотр аниме в 4K через торренты и онлайн-просмотр через YummyAnime в одном окне:<br />
+  нативный клиент для macOS, Android-приложение и кроссплатформенный веб-сервер.
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/torrents.png" width="49%" alt="macOS - Пространство Торренты" />
+  <img src="docs/screenshots/yummyanime.png" width="49%" alt="macOS - Пространство YummyAnime" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/android.png" width="27%" alt="Android - Витрина YummyAnime" />
 </p>
 
 ## Скачать
