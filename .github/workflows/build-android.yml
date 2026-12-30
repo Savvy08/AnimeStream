@@ -92,13 +92,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="android-v1.0"
+          TAG="v1.1.0"
           APK="android/app/build/outputs/apk/debug/AnimeStream-v1.0-android-debug.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
           else
             gh release create "$TAG" "$APK" \
               --target "$GITHUB_SHA" \
-              --title "AnimeStream Android v1.0" \
+              --title "AnimeStream v1.1.0" \
               --notes "Собранный APK (debug-подпись) из ветки main."
           fi

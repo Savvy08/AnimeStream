@@ -8,7 +8,7 @@ Android-клиент AnimeStream на Kotlin + Jetpack Compose + Material 3 + Me
 
 ## Сборка APK
 
-В GitHub Actions (`.github/workflows/build-android.yml`) при каждом push в `android/**` собирается debug APK с временным `debug.keystore` и публикуется в Artifacts и GitHub Release `android-v1.0`.
+В GitHub Actions (`.github/workflows/build-android.yml`) при каждом push в `android/**` собирается debug APK с временным `debug.keystore` и публикуется в Artifacts и GitHub Release `v1.1.0`.
 
 Локально:
 

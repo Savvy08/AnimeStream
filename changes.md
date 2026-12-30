@@ -37,3 +37,5 @@
 - В `server/server.ts` добавлен резолв `data/`, `dist/` и локальных бинарников относительно папки скомпилированного бинарника (с фоллбэком на `cwd`) и автоматическое включение prod-режима для standalone-сборки.
 - Добавлен workflow `.github/workflows/build-server.yml` (Bun `--compile`, матрица Linux x64, macOS arm64 с ad-hoc `codesign`, Windows x64) с публикацией архивов в GitHub Release `web-v1.0`.
 - Добавлены SVG-иконки `docs/icons/macos.svg`, `linux.svg`, `windows.svg`, `android.svg` и обновлен `README.md` ссылками на все релизы в прежнем коротком стиле.
+- Все 5 сборок сведены в один релиз `v1.1.0`, `android-v1.0` переведен в `prerelease`; ссылки в `README.md`, `android/README.md` и обоих workflow переведены на `v1.1.0`.
+- `AnimeStream-Web-macOS.zip` собран нативно (Bun `bun-darwin-arm64` + ad-hoc `codesign`, 44 MB) и загружен в `v1.1.0`, так как раннер `macos-latest` отменился по очереди.

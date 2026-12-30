@@ -10,10 +10,10 @@
 ## Скачать
 
 - <img src="docs/icons/macos.svg" width="16" height="16" align="absmiddle" /> **macOS (нативный клиент)** - [AnimeStream-v1.1.0-macOS.zip](https://github.com/Savvy08/AnimeStream/releases/download/v1.1.0/AnimeStream-v1.1.0-macOS.zip)
-- <img src="docs/icons/android.svg" width="16" height="16" align="absmiddle" /> **Android (APK)** - [AnimeStream-v1.0-android-debug.apk](https://github.com/Savvy08/AnimeStream/releases/download/android-v1.0/AnimeStream-v1.0-android-debug.apk)
-- <img src="docs/icons/macos.svg" width="16" height="16" align="absmiddle" /> **Сервер для macOS (arm64)** - [AnimeStream-Web-macOS.zip](https://github.com/Savvy08/AnimeStream/releases/download/web-v1.0/AnimeStream-Web-macOS.zip)
-- <img src="docs/icons/linux.svg" width="16" height="16" align="absmiddle" /> **Сервер для Linux (x64)** - [AnimeStream-Web-Linux.tar.gz](https://github.com/Savvy08/AnimeStream/releases/download/web-v1.0/AnimeStream-Web-Linux.tar.gz)
-- <img src="docs/icons/windows.svg" width="16" height="16" align="absmiddle" /> **Сервер для Windows (x64)** - [AnimeStream-Web-Windows.zip](https://github.com/Savvy08/AnimeStream/releases/download/web-v1.0/AnimeStream-Web-Windows.zip)
+- <img src="docs/icons/android.svg" width="16" height="16" align="absmiddle" /> **Android (APK)** - [AnimeStream-v1.0-android-debug.apk](https://github.com/Savvy08/AnimeStream/releases/download/v1.1.0/AnimeStream-v1.0-android-debug.apk)
+- <img src="docs/icons/macos.svg" width="16" height="16" align="absmiddle" /> **Сервер для macOS (arm64)** - [AnimeStream-Web-macOS.zip](https://github.com/Savvy08/AnimeStream/releases/download/v1.1.0/AnimeStream-Web-macOS.zip)
+- <img src="docs/icons/linux.svg" width="16" height="16" align="absmiddle" /> **Сервер для Linux (x64)** - [AnimeStream-Web-Linux.tar.gz](https://github.com/Savvy08/AnimeStream/releases/download/v1.1.0/AnimeStream-Web-Linux.tar.gz)
+- <img src="docs/icons/windows.svg" width="16" height="16" align="absmiddle" /> **Сервер для Windows (x64)** - [AnimeStream-Web-Windows.zip](https://github.com/Savvy08/AnimeStream/releases/download/v1.1.0/AnimeStream-Web-Windows.zip)
 
 ## Два пространства
 
