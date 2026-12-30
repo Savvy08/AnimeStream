@@ -34,3 +34,6 @@
 - Добавлены исходники кроссплатформенного веб-клиента (macOS, Linux, Windows) в `server/` (Express, Vite, React 19, Tailwind v4, hls.js) без мусора `.aistudio/`, `public/assets/aistudio/`, `metadata.json` и `.env.example`.
 - В `server/` заменен скрипт `start` с `node server.ts` на `tsx server.ts` (на Node 22.14 прямой запуск `.ts` падал), `data/state.json` переименован в `data/state.example.json` и добавлен в `server/.gitignore`, обновлен `server/README.md`.
 - Добавлен workflow `.github/workflows/build-android.yml` для автоматической сборки debug APK с генерацией временного `debug.keystore` в CI, выгрузки артефакта и публикации в GitHub Release `android-v1.0`.
+- В `server/server.ts` добавлен резолв `data/`, `dist/` и локальных бинарников относительно папки скомпилированного бинарника (с фоллбэком на `cwd`) и автоматическое включение prod-режима для standalone-сборки.
+- Добавлен workflow `.github/workflows/build-server.yml` (Bun `--compile`, матрица Linux x64, macOS arm64 с ad-hoc `codesign`, Windows x64) с публикацией архивов в GitHub Release `web-v1.0`.
+- Добавлены SVG-иконки `docs/icons/macos.svg`, `linux.svg`, `windows.svg`, `android.svg` и обновлен `README.md` ссылками на все релизы в прежнем коротком стиле.

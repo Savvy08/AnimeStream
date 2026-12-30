@@ -1,0 +1,131 @@
+name: Build Web Server
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/workflows/build-server.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux
+            bun_target: bun-linux-x64
+            bin_name: animestream-server
+            archive_name: AnimeStream-Web-Linux.tar.gz
+          - os: macos-latest
+            label: macos
+            bun_target: bun-darwin-arm64
+            bin_name: animestream-server
+            archive_name: AnimeStream-Web-macOS.zip
+          - os: windows-latest
+            label: windows
+            bun_target: bun-windows-x64
+            bin_name: animestream-server.exe
+            archive_name: AnimeStream-Web-Windows.zip
+
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build frontend
+        run: bun run build
+
+      - name: Compile standalone server binary
+        shell: bash
+        run: |
+          mkdir -p bundle/data
+          bun build server.ts \
+            --compile \
+            --target=${{ matrix.bun_target }} \
+            --minify \
+            --external vite \
+            --define process.env.NODE_ENV='"production"' \
+            --outfile "bundle/${{ matrix.bin_name }}"
+          cp -r dist bundle/dist
+          cp data/state.example.json bundle/data/state.example.json
+          cp README.md bundle/README.md
+
+      - name: Ad-hoc sign macOS binary
+        if: matrix.label == 'macos'
+        run: |
+          chmod +x bundle/animestream-server
+          codesign --force --sign - bundle/animestream-server
+
+      - name: Package Linux archive
+        if: matrix.label == 'linux'
+        run: |
+          chmod +x bundle/animestream-server
+          tar -C bundle -czf "${{ matrix.archive_name }}" .
+
+      - name: Package macOS archive
+        if: matrix.label == 'macos'
+        run: |
+          cd bundle
+          zip -r "../${{ matrix.archive_name }}" .
+
+      - name: Package Windows archive
+        if: matrix.label == 'windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "bundle\*" -DestinationPath "${{ matrix.archive_name }}" -Force
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.label }}
+          path: server/${{ matrix.archive_name }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -lh release-assets
+
+      - name: Publish archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="web-v1.0"
+          FILES=(release-assets/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "AnimeStream Web Server v1.0" \
+              --notes "Standalone-сборки веб-клиента (macOS arm64, Linux x64, Windows x64) с готовым фронтендом dist/."
+          fi

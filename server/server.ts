@@ -11,9 +11,15 @@ dotenv.config();
 
 const execFileAsync = promisify(execFile);
 
+// базовая папка рядом с бинарником или cwd при запуске из исходников
+const isCompiledBinary = (() => {
+  const name = path.basename(process.execPath).toLowerCase();
+  return name !== 'node' && name !== 'node.exe' && name !== 'bun' && name !== 'bun.exe';
+})();
+const BASE_DIR = isCompiledBinary ? path.dirname(process.execPath) : process.cwd();
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === 'production';
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const isProduction = process.env.NODE_ENV === 'production' || isCompiledBinary;
+const DATA_DIR = path.resolve(BASE_DIR, 'data');
 const STATE_FILE = path.resolve(DATA_DIR, 'state.json');
 
 // Разрешенные внешние хосты для прокси-маршрутов каталогов
@@ -192,7 +198,14 @@ async function getTorrServerBinary(): Promise<string | null> {
           'TorrServer-linux-amd64',
           'TorrServer-linux-arm64',
         ];
-  const localDirs = [path.resolve(process.cwd(), 'bin'), process.cwd()];
+  const localDirs = Array.from(
+    new Set([
+      path.resolve(BASE_DIR, 'bin'),
+      BASE_DIR,
+      path.resolve(process.cwd(), 'bin'),
+      process.cwd(),
+    ])
+  );
   cachedTorrServerBin = await findExecutable(binNames, localDirs);
   return cachedTorrServerBin;
 }
@@ -200,7 +213,10 @@ async function getTorrServerBinary(): Promise<string | null> {
 async function getFfmpegBinary(): Promise<string | null> {
   if (cachedFfmpegPath !== undefined) return cachedFfmpegPath;
   const names = process.platform === 'win32' ? ['ffmpeg.exe'] : ['ffmpeg'];
-  cachedFfmpegPath = await findExecutable(names, [path.resolve(process.cwd(), 'bin')]);
+  const localDirs = Array.from(
+    new Set([path.resolve(BASE_DIR, 'bin'), path.resolve(process.cwd(), 'bin')])
+  );
+  cachedFfmpegPath = await findExecutable(names, localDirs);
   return cachedFfmpegPath;
 }
 
@@ -1116,7 +1132,9 @@ async function main() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distCandidates = [path.resolve(BASE_DIR, 'dist'), path.resolve(process.cwd(), 'dist')];
+    const distDir =
+      distCandidates.find((p) => fs.existsSync(path.join(p, 'index.html'))) || distCandidates[0];
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
