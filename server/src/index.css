@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Точная цветовая палитра AppPalette из Savvy08/AnimeStream (Win11 Fluent + macOS) */
+:root {
+  --canvas: #f5f6fa;
+  --sidebar: #edeff4;
+  --surface: #ffffff;
+  --surface-elevated: #f9fafd;
+  --input: #ffffff;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-hover: rgba(0, 0, 0, 0.18);
+  --text-primary: #14171f;
+  --text-secondary: #4e5668;
+  --text-muted: #6c7487;
+  --torrent-accent: #3b82f6;
+  --yummy-accent: #e84d70;
+  --completed-check: #29c76b;
+  --status-watching: #29b861;
+  --status-planned: #eb8a24;
+  --status-onhold: #995ce6;
+  --status-completed: #7a828f;
+  --scrim: rgba(17, 19, 25, 0.52);
+}
+
+.dark {
+  --canvas: #111319;
+  --sidebar: #161920;
+  --surface: #1d212a;
+  --surface-elevated: #252a36;
+  --input: #191c24;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-hover: rgba(255, 255, 255, 0.18);
+  --text-primary: #eef1f7;
+  --text-secondary: #b4bccb;
+  --text-muted: #8a93a6;
+  --torrent-accent: #3b82f6;
+  --yummy-accent: #e84d70;
+  --completed-check: #29c76b;
+  --status-watching: #29b861;
+  --status-planned: #eb8a24;
+  --status-onhold: #995ce6;
+  --status-completed: #7a828f;
+  --scrim: rgba(6, 7, 11, 0.72);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--canvas);
+    color: var(--text-primary);
+    font-family: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--torrent-accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.no-animations *,
+.no-animations *::before,
+.no-animations *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* Тонкие нативные полосы прокрутки в духе macOS / Win11 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(128, 136, 156, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(128, 136, 156, 0.48);
+}
+
+/* Плавные состояния range-ползунка для встроенного видеоплеера */
+input[type="range"].player-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type="range"].player-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid #3b82f6;
+  cursor: pointer;
+  margin-top: -4px;
+}
+
+input[type="range"].player-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid #3b82f6;
+  cursor: pointer;
+}
+
+input[type="range"].player-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+}
+
+input[type="range"].player-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+}

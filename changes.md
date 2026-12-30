@@ -26,3 +26,11 @@
 - На главной странице по умолчанию отображается только «Смотрю» с кнопками-фильтрами (`Смотрю`, `Планы`, `Отложено`, `Просмотрено`, `Все`); поднят верхний отступ, расширен сайдбар без переноса цифр, возвращены 2x2 вкладки и папки серий в стиле Arc (только во вкладках `Просмотрено`, `Планы` и `Отложено`, строго по реально отмеченным сериям).
 - Проведена оптимизация плавности и скролла: асинхронное сохранение `state.json` с дебаунсом в [ProgressStore.swift](file:///Users/alex/Documents/Gemini/Coding%20-%20Gemini/AnimeStream/Sources/AnimeStream/ProgressStore.swift), даунсемплинг постеров под реальный размер (`120px` для сайдбара, `300px` для витрины), фиксированная геометрия карточек без лишних hover-перерисовок и пагинация длинных списков в сайдбаре и витрине.
 - Все кнопки, сегмент-переключатели, поля ввода и панель массового выделения (вынесена вниз, чтобы скролл не скакал при нажатии «Выбрать») переведены на единые компоненты в [AppPalette.swift](file:///Users/alex/Documents/Gemini/Coding%20-%20Gemini/AnimeStream/Sources/AnimeStream/AppPalette.swift); убрана серая полоса в полноэкранном режиме, убрана стрелка у кнопки `...`, добавлены зеленые галочки у просмотренных серий, плавные анимации с тумблером их отключения в настройках, скрытая по умолчанию кнопка «Таймкоды» (включается в настройках) и исправлено обрезание вкладки «Оформление».
+
+## 2026-12-30
+
+- Добавлены исходники Android-клиента в `android/` (Kotlin, Jetpack Compose, Material 3, Media3, Room, OkHttp/Moshi, Coil) без мусора `.aistudio/`, `public/assets/aistudio/` и `metadata.json`.
+- Выставлены права на запуск для `android/gradlew` и заменен шаблонный `android/README.md` с удалением упоминаний `GEMINI_API_KEY`.
+- Добавлены исходники кроссплатформенного веб-клиента (macOS, Linux, Windows) в `server/` (Express, Vite, React 19, Tailwind v4, hls.js) без мусора `.aistudio/`, `public/assets/aistudio/`, `metadata.json` и `.env.example`.
+- В `server/` заменен скрипт `start` с `node server.ts` на `tsx server.ts` (на Node 22.14 прямой запуск `.ts` падал), `data/state.json` переименован в `data/state.example.json` и добавлен в `server/.gitignore`, обновлен `server/README.md`.
+- Добавлен workflow `.github/workflows/build-android.yml` для автоматической сборки debug APK с генерацией временного `debug.keystore` в CI, выгрузки артефакта и публикации в GitHub Release `android-v1.0`.

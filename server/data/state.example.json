@@ -1,0 +1,43 @@
+{
+  "progress": {},
+  "plannedAnimes": [],
+  "bookmarks": [],
+  "cachedTorrents": [],
+  "fileDurations": {},
+  "torrentPosters": {},
+  "jacredUrl": "https://jacred.xyz",
+  "torrServerUrl": "http://127.0.0.1:18095",
+  "autoStartTorrServer": true,
+  "useFfmpegRemux": false,
+  "cacheSizeMB": 128,
+  "selectedIconId": "gen_minimal_1",
+  "themeMode": "dark",
+  "showAllTab": true,
+  "metadataProvider": "yummyanime",
+  "lightweightMode": false,
+  "activeWorkspace": "yummyanime",
+  "combineWorkspaces": false,
+  "sortOrder": "updatedAt",
+  "yummyLibrary": [
+    {
+      "id": 10323,
+      "title": "Адский рай",
+      "posterUrl": "https://static.yani.tv/posters/full/1636692853.jpg",
+      "year": 2023,
+      "rating": 8.6,
+      "status": "watching",
+      "updatedAt": "2026-12-30T10:38:24.887Z",
+      "description": "Времена правления династии Токугава. Один из самых ловких нинздя и печально известный наемный убийца попадает в плен, но у него появляется шанс избежать казни. Для этого ему нужно отправиться на окутанный легендами загадочный остров и найти там эликсир бессмертия.",
+      "lastPlayer": "Плеер Aksor",
+      "lastDubbing": "Озвучка AniLibria",
+      "lastEpisode": 1,
+      "episodesWatched": 2
+    }
+  ],
+  "yummyProfile": {
+    "authMode": "none",
+    "nickname": ""
+  },
+  "disableAnimations": false,
+  "showTimecodesButton": true
+}

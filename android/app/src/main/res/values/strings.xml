@@ -1,0 +1,47 @@
+<resources>
+    <string name="app_name">AnimeStream</string>
+    <string name="workspace_yummy">YummyAnime</string>
+    <string name="workspace_torrents">Торренты</string>
+    <string name="tab_watching">Смотрю</string>
+    <string name="tab_completed">Просмотрено</string>
+    <string name="tab_planned">Планы</string>
+    <string name="tab_on_hold">Отложено</string>
+    <string name="tab_all">Все</string>
+    <string name="action_search">Поиск</string>
+    <string name="action_settings">Настройки</string>
+    <string name="action_profile">Профиль</string>
+    <string name="action_back">Назад</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_refresh">Обновить</string>
+    <string name="action_add">Добавить</string>
+    <string name="action_find">Найти</string>
+    <string name="action_play">Смотреть</string>
+    <string name="action_open_external">Внешний плеер</string>
+    <string name="action_open_magnet">Открыть magnet</string>
+    <string name="action_clear_cache">Очистить кэш</string>
+    <string name="action_export_md">Экспорт .md</string>
+    <string name="action_export_json">Сохранить .json</string>
+    <string name="action_import_json">Импорт .json</string>
+    <string name="empty_library_title">Пока нет добавленных тайтлов</string>
+    <string name="empty_library_subtitle">Откройте поиск, чтобы добавить раздачу через TorrServer или включить онлайн-просмотр с YummyAnime.</string>
+    <string name="continue_watching">Продолжить просмотр</string>
+    <string name="section_search_add">Поиск и добавление</string>
+    <string name="search_placeholder">Название аниме, качество, озвучка…</string>
+    <string name="magnet_placeholder">magnet:?xt=… или ссылка на .torrent</string>
+    <string name="found_torrents">Найденные раздачи</string>
+    <string name="add_manually">Добавить вручную (magnet или .torrent)</string>
+    <string name="torrserver_unreachable_hint">TorrServer недоступен. Запустите TorrServe на устройстве или укажите адрес в Настройках.</string>
+    <string name="settings_title">Настройки</string>
+    <string name="settings_tab_appearance">Оформление</string>
+    <string name="settings_tab_system">Система</string>
+    <string name="settings_tab_data">Данные</string>
+    <string name="settings_tab_logs">Логи</string>
+    <string name="cd_poster">Обложка аниме</string>
+    <string name="cd_app_icon">Иконка приложения</string>
+    <string name="cd_play">Воспроизвести</string>
+    <string name="cd_pause">Пауза</string>
+    <string name="cd_fullscreen">На весь экран</string>
+    <string name="cd_delete">Удалить</string>
+    <string name="cd_sync">Синхронизировать</string>
+    <string name="cd_clear">Очистить</string>
+</resources>
