@@ -10,11 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/torrents.png" width="49%" alt="macOS - Пространство Торренты" />
-  <img src="docs/screenshots/yummyanime.png" width="49%" alt="macOS - Пространство YummyAnime" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/android.png" width="27%" alt="Android - Витрина YummyAnime" />
+  <img src="docs/screenshots/preview.jpg" width="100%" alt="AnimeStream - macOS и Android" />
 </p>
 
 ## Скачать
